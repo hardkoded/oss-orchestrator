@@ -5,7 +5,7 @@ public sealed record RepoSettings(string Repo, string Folder, bool Paused, bool 
 /// <summary>An open issue. Assigned: a person owns it. InProgress: a session is on it. Blocked: shown, never taken.</summary>
 public sealed record IssueInfo(int Number, string Title, bool Assigned, bool InProgress = false, bool Blocked = false);
 
-/// <summary>What the planner sees right now. Pure data, no I/O.</summary>
+/// <summary>What the planner sees right now. Pure data, no I/O. Total leaves out the sessions that wait on another issue or PR.</summary>
 public sealed record PlanInput(
     int MaxTotal,
     int Running,
@@ -22,12 +22,15 @@ public sealed record Launch(string Repo, int Issue);
 
 public static class Planner
 {
-    /// <summary>Hard limit on all sessions, and the highest value the dashboard can set for max sessions.</summary>
+    /// <summary>Hard limit on the sessions in Total, and the highest value the dashboard can set for max sessions.</summary>
     public const int GlobalCap = 20;
 
     /// <summary>A session waits on a human, on another issue or on CI, so it does not hold a slot, when it asked a question (blocked), when it waits on a blocker (waiting) or when its open PR is ready or still building (not a draft, no failed check, and GitHub says it can merge).</summary>
     public static bool FreesSlot(string sessionStatus, PrInfo? pr) =>
         sessionStatus is "blocked" or "waiting" || pr is { Status: "ready" or "building", IsDraft: false, Mergeable: "MERGEABLE" };
+
+    /// <summary>A session that waits on another issue or PR does not count toward max sessions. Every other session does.</summary>
+    public static bool CountsTowardMax(string sessionStatus) => sessionStatus != "waiting";
 
     /// <summary>
     /// Picks which free issues to launch now. Global limit only (no per-repo limit).

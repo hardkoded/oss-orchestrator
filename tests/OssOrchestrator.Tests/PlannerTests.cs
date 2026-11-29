@@ -47,8 +47,17 @@ public class PlannerTests
         Assert.True(Planner.FreesSlot("waiting", null));
     }
 
+    [Theory]
+    [InlineData("waiting", false)]
+    [InlineData("blocked", true)]
+    [InlineData("cloud", true)]
+    public void Only_a_session_waiting_on_an_issue_or_PR_is_left_out_of_max_sessions(string status, bool counts)
+    {
+        Assert.Equal(counts, Planner.CountsTowardMax(status));
+    }
+
     [Fact]
-    public void Freed_sessions_still_count_toward_max_sessions()
+    public void Freed_sessions_in_the_total_still_count_toward_max_sessions()
     {
         var input = MultiRepo(slots: 10) with { Running = 5, Total = 11, MaxSessions = 12 };
         Assert.Single(Planner.Plan(input));

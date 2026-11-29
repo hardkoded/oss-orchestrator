@@ -224,12 +224,13 @@ while (true)
                         if (dryRun) continue;
                         resumed.Add(waitKey);
                     }
+                    // The worker was told, so it works again and counts toward the limits, even if the label removal fails.
+                    shown[i] = sess with { Status = "cloud" };
                     // The label goes only after the worker was told, so a failed message is sent again on the next pass.
                     // If the removal fails, only the removal is tried again.
                     await IssueLabels.RemoveWaitingOnAsync(folder, sess.Issue, CancellationToken.None);
                     resumed.Remove(waitKey);
                     blockedBy.Remove(waitKey);
-                    shown[i] = sess with { Status = "cloud" };
                 }
                 catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not check the blocker of {waitKey}: {e.Message}"); }
             }
@@ -237,7 +238,8 @@ while (true)
 
         // A session that waits on a human frees its slot: it asked a question, or its PR is ready or still building (no
         // failed check, no conflict). The slot comes back when the answer arrives or the PR goes red or conflicts again, so the total
-        // can go above the limit, but no new issue is taken at config.MaxSessions.
+        // can go above the limit, but no new issue is taken at config.MaxSessions. A session that waits on another issue or PR does
+        // not count there either.
         var freed = shown.Where(s => Planner.FreesSlot(s.Status, prs.GetValueOrDefault(s.Repo)?.FirstOrDefault(p => p.Issue == s.Issue))).ToList();
         var ready = freed.Count(s => s.Status is not ("blocked" or "waiting"));
         var running = shown.Count - freed.Count;
@@ -294,7 +296,7 @@ while (true)
         var plan = Planner.Plan(new PlanInput(
             MaxTotal: config.MaxTotal,
             Running: running,
-            Total: shown.Count,
+            Total: shown.Count(s => Planner.CountsTowardMax(s.Status)),
             MaxSessions: config.MaxSessions,
             Repos: config.Repos.Select(r => new RepoSettings(r.Repo, r.Folder, r.Paused, r.Auto)).ToList(),
             IssuesByRepo: issues,

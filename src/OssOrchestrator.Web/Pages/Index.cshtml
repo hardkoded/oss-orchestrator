@@ -241,11 +241,13 @@
                         (Color: "wait", Label: "waiting", Count: board.Count(SessionGroup.Waiting)),
                     }.Where(x => x.Count > 0 || x.Color != "wait").ToList();
                     var maxSessions = config?.MaxSessions ?? 20;
-                    var cap = Math.Max(maxSessions, board.All.Count);
+                    // A session that waits on another issue or PR does not count toward max sessions, so the bar leaves it out.
+                    var counted = board.All.Count - board.Count(SessionGroup.Waiting);
+                    var cap = Math.Max(maxSessions, counted);
                 }
                 <div class="capacity">
-                    <div class="bar" role="img" aria-label="@board.All.Count of @maxSessions sessions open">
-                        @foreach (var x in segments)
+                    <div class="bar" role="img" aria-label="@counted of @maxSessions sessions, not counting the waiting ones">
+                        @foreach (var x in segments.Where(x => x.Color != "wait"))
                         {
                             <i class="@x.Color" style="width:@((x.Count * 100.0 / cap).ToString(System.Globalization.CultureInfo.InvariantCulture))%"></i>
                         }
@@ -258,7 +260,7 @@
                     </p>
                     <p class="legend">
                         <span><b>@(state?.Running ?? 0) of @(state?.MaxTotal ?? 0)</b> work slots</span>
-                        <span><b>@board.All.Count of @maxSessions</b> sessions</span>
+                        <span><b>@counted of @maxSessions</b> sessions</span>
                         <span><b>@(state?.ClosedLast24h ?? 0)</b> closed in 24h</span>
                     </p>
                 </div>
