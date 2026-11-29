@@ -68,6 +68,17 @@ public sealed class NudgeDoc
     public Dictionary<string, NudgeEntry> Items { get; set; } = [];
     /// <summary>"repo#issue" -> the newest comment by someone else that its worker was already told about.</summary>
     public Dictionary<string, DateTimeOffset> Comments { get; set; } = [];
+
+    /// <summary>
+    /// Drops the comment memory of sessions that are no longer listed. A repo whose issue list was not read lists no
+    /// session, so it keeps its memory. Without it, the comments made meanwhile would count as already seen.
+    /// </summary>
+    public void ForgetComments(IReadOnlySet<string> listed, IReadOnlyList<string> unreadRepos)
+    {
+        foreach (var key in Comments.Keys.Where(k => !listed.Contains(k)
+            && !unreadRepos.Any(r => k.StartsWith($"{r}#", StringComparison.Ordinal))).ToList())
+            Comments.Remove(key);
+    }
 }
 
 public sealed class NudgeEntry

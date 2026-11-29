@@ -433,8 +433,8 @@ while (true)
                 catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not check the comments of {commentKey}: {e.Message}"); }
             }
             // A session that is no longer listed needs no memory.
-            foreach (var stale in nudgeDoc.Comments.Keys.Where(k => !shown.Any(x => $"{x.Repo}#{x.Issue}" == k)).ToList())
-                nudgeDoc.Comments.Remove(stale);
+            nudgeDoc.ForgetComments(shown.Select(x => $"{x.Repo}#{x.Issue}").ToHashSet(),
+                config.Repos.Select(r => r.Repo).Where(r => !issues.ContainsKey(r)).ToList());
         }
         if (unsaved)
         {
