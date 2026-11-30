@@ -343,37 +343,48 @@
                     </select>
                 </div>
                 <ul class="rows">
-                    @foreach (var r in state?.Issues ?? [])
+                    @{
+                        // Top priority issues lead the list, in the order they start: by time, then repo, then number.
+                        var backlog = (state?.Issues ?? []).SelectMany((r, index) => r.Items.Select(i => (r.Repo, Index: index, Issue: i)))
+                            .OrderByDescending(x => x.Issue.TopPriority)
+                            .ThenBy(x => x.Issue.PrioritySince ?? DateTimeOffset.MaxValue)
+                            .ThenBy(x => x.Index)
+                            .ThenBy(x => x.Issue.TopPriority ? x.Issue.Number : 0);
+                    }
+                    @foreach (var (repo, _, i) in backlog)
                     {
                         // The config is newer than the state, so an Ignore or Restore shows as soon as the agent saved it.
-                        var ignoredNumbers = config?.Repos.FirstOrDefault(x => x.Repo == r.Repo)?.Ignored;
-                        foreach (var i in r.Items)
-                        {
-                            var ignored = ignoredNumbers?.Contains(i.Number) ?? i.Ignored;
-                            var tags = new List<(string Key, string Text)>();
-                            if (i.InProgress) { tags.Add(("session", "In a session")); }
-                            if (i.Blocked) { tags.Add(("parked", "Parked")); }
-                            if (i.Assigned) { tags.Add(("assigned", "Assigned")); }
-                            if (ignored) { tags.Add(("ignored", "Ignored")); }
-                            var free = tags.Count == 0;
-                            var waits = Model.IsPending(r.Repo, i.Number, "ignore", "restore", "unblock", "block_session");
-                            <li class="row issue" data-repo="@r.Repo" data-state="@(free ? "free" : string.Join(' ', tags.Select(t => t.Key)))">
-                                <a class="pick" href="@IssueUrl(r.Repo, i.Number)" target="_blank" rel="noopener">
-                                    <span class="meta">@Short(r.Repo) #@i.Number</span>
-                                    <span class="title">@i.Title</span>
-                                    <span class="chips">@foreach (var t in tags) { <span class="chip">@t.Text</span> }</span>
-                                </a>
-                                <span class="actions">
-                                    @if (waits) { <span class="sub">Waiting for the agent</span> }
-                                    else
-                                    {
-                                        if (i.Blocked) { <button form="act" name="cmd" value="unblock|@r.Repo|@i.Number" aria-label="Return @Short(r.Repo) #@i.Number to the queue">Return to queue</button> }
-                                        if (ignored) { <button form="act" name="cmd" value="restore|@r.Repo|@i.Number" aria-label="Restore @Short(r.Repo) #@i.Number">Restore</button> }
-                                        if (free) { <button form="act" name="cmd" value="ignore|@r.Repo|@i.Number" aria-label="Ignore @Short(r.Repo) #@i.Number">Ignore</button> }
-                                    }
+                        var settings = config?.Repos.FirstOrDefault(x => x.Repo == repo);
+                        var ignored = settings?.Ignored.Contains(i.Number) ?? i.Ignored;
+                        var tags = new List<(string Key, string Text)>();
+                        if (i.InProgress) { tags.Add(("session", "In a session")); }
+                        if (i.Blocked) { tags.Add(("parked", "Parked")); }
+                        if (i.Assigned) { tags.Add(("assigned", "Assigned")); }
+                        if (ignored) { tags.Add(("ignored", "Ignored")); }
+                        var free = tags.Count == 0;
+                        var waits = Model.IsPending(repo, i.Number, "ignore", "restore", "unblock", "block_session", "prioritize", "unprioritize");
+                        <li class="row issue" data-repo="@repo" data-state="@(free ? "free" : string.Join(' ', tags.Select(t => t.Key)))">
+                            <a class="pick" href="@IssueUrl(repo, i.Number)" target="_blank" rel="noopener">
+                                <span class="meta">@Short(repo) #@i.Number</span>
+                                <span class="title">@i.Title</span>
+                                <span class="chips">
+                                    @if (i.TopPriority) { <span class="chip warn">▲ Top priority</span> }
+                                    @if (i.TopPriority && free && (settings is { Paused: true } or { Auto: false })) { <span class="chip warn">repo takes no new issues</span> }
+                                    @foreach (var t in tags) { <span class="chip">@t.Text</span> }
                                 </span>
-                            </li>
-                        }
+                            </a>
+                            <span class="actions">
+                                @if (waits) { <span class="sub">Waiting for the agent</span> }
+                                else
+                                {
+                                    if (i.Blocked) { <button form="act" name="cmd" value="unblock|@repo|@i.Number" aria-label="Return @Short(repo) #@i.Number to the queue">Return to queue</button> }
+                                    if (ignored) { <button form="act" name="cmd" value="restore|@repo|@i.Number" aria-label="Restore @Short(repo) #@i.Number">Restore</button> }
+                                    if (i.TopPriority) { <button form="act" name="cmd" value="unprioritize|@repo|@i.Number" aria-label="Remove top priority from @Short(repo) #@i.Number">Remove top priority</button> }
+                                    else if (free) { <button form="act" name="cmd" value="prioritize|@repo|@i.Number" aria-label="Make @Short(repo) #@i.Number top priority">Top priority</button> }
+                                    if (free) { <button form="act" name="cmd" value="ignore|@repo|@i.Number" aria-label="Ignore @Short(repo) #@i.Number">Ignore</button> }
+                                }
+                            </span>
+                        </li>
                     }
                 </ul>
                 <p class="empty" id="none" hidden>No issues match. Change the filters.</p>

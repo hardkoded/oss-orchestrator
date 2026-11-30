@@ -33,6 +33,17 @@ public class ButtonTests
     }
 
     [Theory]
+    [InlineData("prioritize", "Make a #7 top priority")]
+    [InlineData("unprioritize", "Remove top priority from a #7")]
+    public void The_priority_buttons_queue_their_command(string type, string text)
+    {
+        var command = Assert.Single(CommandFactory.FromButton($"{type}|o/a|7", null, "me").Commands);
+
+        Assert.Equal((type, "o/a", 7), (command.Type, command.Repo, command.Issue));
+        Assert.Equal(text, Activity.Describe(command));
+    }
+
+    [Theory]
     [InlineData(null)]
     [InlineData("drop_database")]
     [InlineData("limit|||21")]

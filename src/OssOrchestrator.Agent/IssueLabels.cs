@@ -17,6 +17,14 @@ public static class IssueLabels
     /// <summary>Set by a person. The issue is shown on the dashboard but the orchestrator never takes it.</summary>
     public const string Blocked = "blocked";
 
+    /// <summary>Set by a person, on GitHub or from the dashboard. The orchestrator takes the issue before every other one.</summary>
+    public const string TopPriority = "top-priority";
+
+    /// <summary>When the top-priority label was last added, or null when the history does not show it. Label names ignore case on GitHub.</summary>
+    public static DateTimeOffset? TopPrioritySince(IEnumerable<(string Event, string Label, DateTimeOffset At)> labelHistory) =>
+        labelHistory.Where(h => h.Event == "labeled" && h.Label.Equals(TopPriority, StringComparison.OrdinalIgnoreCase))
+            .Select(h => (DateTimeOffset?)h.At).LastOrDefault();
+
     /// <summary>Adds the in-progress label. Labels are used instead of assignees so no one is shown as the owner.</summary>
     public static Task MarkInProgressAsync(string folder, int issue, CancellationToken ct) =>
         EditAsync(folder, issue, "--add-label", InProgress, ct);
@@ -47,6 +55,17 @@ public static class IssueLabels
     /// <summary>Removes the blocked label, set by a dashboard Unblock, so the issue can be taken again.</summary>
     public static Task RemoveBlockedAsync(string folder, int issue, CancellationToken ct) =>
         EditAsync(folder, issue, "--remove-label", Blocked, ct);
+
+    /// <summary>Adds the top-priority label, set by the dashboard. A repo may not have the label yet.</summary>
+    public static async Task MarkTopPriorityAsync(string folder, int issue, CancellationToken ct)
+    {
+        await RunAsync(folder, ct, "label", "create", TopPriority);   // fails when the label is already there
+        await EditAsync(folder, issue, "--add-label", TopPriority, ct);
+    }
+
+    /// <summary>Removes the top-priority label, so the issue waits its turn again.</summary>
+    public static Task RemoveTopPriorityAsync(string folder, int issue, CancellationToken ct) =>
+        EditAsync(folder, issue, "--remove-label", TopPriority, ct);
 
     private static async Task EditAsync(string folder, int issue, string flag, string label, CancellationToken ct)
     {

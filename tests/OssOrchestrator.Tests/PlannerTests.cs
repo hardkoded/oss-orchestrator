@@ -143,4 +143,58 @@ public class PlannerTests
         var result = Planner.Plan(Input(issues: [new(3, "c", false)], launched: new() { ["o/r#3"] = 1_000_000_000 - 16 * 60_000 }));
         Assert.Equal([3], result.Select(r => r.Issue));
     }
+
+    private static IssueInfo Top(int number, int? hour = null, bool assigned = false, bool inProgress = false, bool blocked = false) =>
+        new(number, "t", assigned, inProgress, blocked, TopPriority: true,
+            PrioritySince: hour is int h ? new DateTimeOffset(2026, 1, 1, h, 0, 0, TimeSpan.Zero) : null);
+
+    private static PlanInput TwoRepos(int slots, IssueInfo[] a, IssueInfo[] b) => Input(running: 6 - slots,
+        repos: [Auto, Auto with { Repo = "o/s" }]) with
+    {
+        IssuesByRepo = new Dictionary<string, IReadOnlyList<IssueInfo>> { ["o/r"] = a, ["o/s"] = b },
+    };
+
+    [Fact]
+    public void Top_priority_goes_before_lower_numbers_and_other_repos()
+    {
+        var result = Planner.Plan(TwoRepos(1, [new(1, "a", false)], [new(2, "b", false), Top(9, hour: 1)]));
+        Assert.Equal([new Launch("o/s", 9)], result);
+    }
+
+    [Fact]
+    public void Top_priority_issues_start_in_the_order_they_were_marked_and_an_unknown_time_goes_last()
+    {
+        var result = Planner.Plan(TwoRepos(3, [Top(1), Top(2, hour: 5)], [Top(3, hour: 2)]));
+        Assert.Equal([3, 2, 1], result.Select(r => r.Issue));
+    }
+
+    [Fact]
+    public void Slots_left_after_top_priority_are_shared_in_turns()
+    {
+        var result = Planner.Plan(TwoRepos(3, [new(1, "a", false), new(2, "a", false), Top(8, hour: 1)], [new(3, "b", false)]));
+        Assert.Equal([8, 1, 3], result.Select(r => r.Issue));
+    }
+
+    [Fact]
+    public void Top_priority_waits_for_a_free_slot()
+    {
+        Assert.Empty(Planner.Plan(Input(running: 6, issues: [Top(1, hour: 1)])));
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public void Top_priority_does_not_start_in_a_paused_or_non_auto_repo(bool paused, bool auto)
+    {
+        Assert.Empty(Planner.Plan(Input(repos: [Auto with { Paused = paused, Auto = auto }], issues: [Top(1, hour: 1)])));
+    }
+
+    [Fact]
+    public void Top_priority_does_not_start_an_issue_that_is_not_free()
+    {
+        var result = Planner.Plan(Input(
+            issues: [Top(1, assigned: true), Top(2, inProgress: true), Top(3, blocked: true), Top(4), Top(5)],
+            ignored: ["o/r#4"], launched: new() { ["o/r#5"] = 1_000_000_000 }));
+        Assert.Empty(result);
+    }
 }

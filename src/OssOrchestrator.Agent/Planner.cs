@@ -2,8 +2,10 @@ namespace OssOrchestrator.Agent;
 
 public sealed record RepoSettings(string Repo, string Folder, bool Paused, bool Auto);
 
-/// <summary>An open issue. Assigned: a person owns it. InProgress: a session is on it. Blocked: shown, never taken.</summary>
-public sealed record IssueInfo(int Number, string Title, bool Assigned, bool InProgress = false, bool Blocked = false);
+/// <summary>An open issue. Assigned: a person owns it. InProgress: a session is on it. Blocked: shown, never taken.
+/// TopPriority: taken before every other issue, the one marked first (PrioritySince) first.</summary>
+public sealed record IssueInfo(int Number, string Title, bool Assigned, bool InProgress = false, bool Blocked = false,
+    bool TopPriority = false, DateTimeOffset? PrioritySince = null);
 
 /// <summary>What the planner sees right now. Pure data, no I/O. Total leaves out the sessions that wait on another issue or PR.</summary>
 public sealed record PlanInput(
@@ -35,7 +37,8 @@ public static class Planner
     /// <summary>
     /// Picks which free issues to launch now. Global limit only (no per-repo limit).
     /// Only repos with Auto on and not Paused take part. Candidates are unassigned, not ignored and not launched
-    /// in the last 15 minutes. Repos take turns (round robin), and each repo offers its lowest issue number first.
+    /// in the last 15 minutes. Top priority candidates of all repos go first, the one marked first before the others.
+    /// For the rest, repos take turns (round robin), and each repo offers its lowest issue number first.
     /// </summary>
     public static IReadOnlyList<Launch> Plan(PlanInput input)
     {
@@ -44,6 +47,7 @@ public static class Planner
 
         // Candidates per repo, lowest issue number first within a repo.
         var perRepo = new Dictionary<string, List<Launch>>();
+        var priority = new List<(Launch Launch, DateTimeOffset Since)>();
         foreach (var repo in input.Repos)
         {
             if (!repo.Auto || repo.Paused) continue;
@@ -54,6 +58,12 @@ public static class Planner
                 var key = $"{repo.Repo}#{issue.Number}";
                 if (input.Ignored.Contains(key)) continue;
                 if (input.LaunchedAt.TryGetValue(key, out var at) && input.NowMs - at < input.RecentLaunchMs) continue;
+                if (issue.TopPriority)
+                {
+                    // An unknown time goes after every known one.
+                    priority.Add((new Launch(repo.Repo, issue.Number), issue.PrioritySince ?? DateTimeOffset.MaxValue));
+                    continue;
+                }
                 if (!perRepo.TryGetValue(repo.Repo, out var list)) perRepo[repo.Repo] = list = [];
                 list.Add(new Launch(repo.Repo, issue.Number));
             }
@@ -78,7 +88,8 @@ public static class Planner
             .ToList();
 
         var queues = order.Select(name => new Queue<Launch>(perRepo[name])).ToList();
-        var picked = new List<Launch>();
+        // The sort is stable, so equal times keep the order of the repo list and the issue number.
+        var picked = priority.OrderBy(p => p.Since).Select(p => p.Launch).Take(slots).ToList();
         while (picked.Count < slots && queues.Any(q => q.Count > 0))
         {
             foreach (var queue in queues)

@@ -98,6 +98,9 @@ public sealed class IssueStatus
     public bool InProgress { get; set; }
     public bool Blocked { get; set; }
     public bool Ignored { get; set; }
+    public bool TopPriority { get; set; }
+    /// <summary>When the issue was marked top priority. Null when unknown, or when it is not free to start.</summary>
+    public DateTimeOffset? PrioritySince { get; set; }
 }
 
 /// <summary>The totals of all repos at one moment, recorded by the agent.</summary>

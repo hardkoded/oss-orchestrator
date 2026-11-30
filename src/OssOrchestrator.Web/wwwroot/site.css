@@ -147,7 +147,7 @@ dialog::backdrop { background:rgba(0,0,0,.5); }
     .filters { top:61px; }
     .filters input { flex-basis:100%; }
     .filters select { flex:1; min-width:0; }
-    .issue .actions { display:flex; flex-direction:column; align-items:flex-end; gap:8px; max-width:40%; text-align:right; }
+    .issue .actions { display:flex; flex-direction:column; align-items:flex-end; gap:8px; max-width:40%; padding:8px 0; text-align:right; }
     .issue .actions button { white-space:normal; }
     .chain a { min-height:44px; }
     .card > .actions { flex-direction:column; }

@@ -51,6 +51,17 @@ public class WebhookTests(WebApplicationFactory<Program> factory) : IClassFixtur
     }
 
     [Theory]
+    [InlineData("labeled", "top-priority")]
+    [InlineData("unlabeled", "Top-Priority")]
+    public void The_top_priority_label_wakes_the_agent(string action, string label)
+    {
+        var e = Webhooks.ToEvent("d-5", "issues",
+            Json($$$"""{"action":"{{{action}}}","label":{"name":"{{{label}}}"},"issue":{"number":3},"repository":{"full_name":"a/b"}}"""));
+        Assert.Equal(3, e?.Number);
+    }
+
+    [Theory]
+    [InlineData("issues", """{"action":"labeled","label":{"name":"in-progress"},"issue":{"number":1},"repository":{"full_name":"a/b"}}""")]
     [InlineData("issues", """{"action":"labeled","issue":{"number":1},"repository":{"full_name":"a/b"}}""")]
     [InlineData("pull_request", """{"action":"labeled","pull_request":{"number":1},"repository":{"full_name":"a/b"}}""")]
     [InlineData("workflow_run", """{"action":"requested","repository":{"full_name":"a/b"}}""")]

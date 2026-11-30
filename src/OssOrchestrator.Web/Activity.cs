@@ -26,6 +26,8 @@ public static class Activity
             "restore" => $"Restore {issue}",
             "block_session" => $"Park {issue}",
             "unblock" => $"Return {issue} to the queue",
+            "prioritize" => $"Make {issue} top priority",
+            "unprioritize" => $"Remove top priority from {issue}",
             "refresh" => "Check now",
             _ => c.Type,
         };

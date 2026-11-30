@@ -75,7 +75,8 @@ public sealed class GitHub
                     e.GetProperty("title").GetString() ?? "",
                     e.GetProperty("assignees").GetArrayLength() > 0,
                     InProgress: labels.Contains(IssueLabels.InProgress),
-                    Blocked: labels.Contains(IssueLabels.Blocked));
+                    Blocked: labels.Contains(IssueLabels.Blocked),
+                    TopPriority: labels.Contains(IssueLabels.TopPriority));
             })
             .ToList();
     }

@@ -51,6 +51,7 @@ while (true)
             {
                 "unblock" => await UnblockAsync(config, cmd, dryRun, log),
                 "block_session" => await BlockSessionAsync(config, cmd, dryRun, log),
+                "prioritize" or "unprioritize" => await PrioritizeAsync(config, cmd, dryRun, log),
                 _ => Applier.Apply(config, cmd),
             };
             await log.WriteLineAsync($"command {cmd.Type}: {result}");
@@ -81,7 +82,7 @@ while (true)
             }
             catch (Exception e) { errors[repo.Repo] = e.Message; }
             var settings = new RepoSettings(repo.Repo, repo.Folder, repo.Paused, repo.Auto);
-            try { issues[repo.Repo] = await github.OpenIssuesAsync(settings, CancellationToken.None); }
+            try { issues[repo.Repo] = await WithPriorityTimesAsync(repo, await github.OpenIssuesAsync(settings, CancellationToken.None)); }
             catch (Exception e) { errors[repo.Repo] = e.Message; }
             try { prs[repo.Repo] = await github.OpenPrsAsync(repo.Folder, CancellationToken.None); }
             catch (Exception e) { errors[repo.Repo] = e.Message; }
@@ -498,6 +499,8 @@ while (true)
                     InProgress = i.InProgress,
                     Blocked = i.Blocked,
                     Ignored = r.Ignored.Contains(i.Number),
+                    TopPriority = i.TopPriority,
+                    PrioritySince = i.PrioritySince,
                 }).ToList(),
             }).ToList(),
         });
@@ -529,6 +532,25 @@ while (true)
     await WaitForNextPassAsync(db, feed, intervalSec, woke, log);
 }
 
+// Reads when each free top priority issue was marked, which orders them. Without the time the issue is still top
+// priority and goes after the others.
+async Task<IReadOnlyList<IssueInfo>> WithPriorityTimesAsync(RepoDoc repo, IReadOnlyList<IssueInfo> list)
+{
+    var result = list.ToList();
+    for (var i = 0; i < result.Count; i++)
+    {
+        var issue = result[i];
+        if (!issue.TopPriority || issue.Assigned || issue.InProgress || issue.Blocked || repo.Ignored.Contains(issue.Number)) continue;
+        try
+        {
+            var history = await github.LabelHistoryAsync(repo.Folder, repo.Repo, issue.Number, CancellationToken.None);
+            result[i] = issue with { PrioritySince = IssueLabels.TopPrioritySince(history) };
+        }
+        catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read when {repo.Repo}#{issue.Number} was marked {IssueLabels.TopPriority}: {e.Message}"); }
+    }
+    return result;
+}
+
 // The login is looked up again each pass until it is known.
 async Task EnsureWorkerLoginAsync()
 {
@@ -558,6 +580,28 @@ static async Task<string> BlockSessionAsync(ConfigDoc config, CommandDoc cmd, bo
     try { await IssueLabels.RemoveInProgressAsync(repo.Folder, n, CancellationToken.None); }
     catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not clear in-progress on {repo.Repo}#{n}: {e.Message}"); }
     return $"blocked {repo.Repo} #{n} and stopped tracking its session";
+}
+
+// Adds or removes the top-priority label on GitHub, the only record of the priority.
+static async Task<string> PrioritizeAsync(ConfigDoc config, CommandDoc cmd, bool dryRun, TextWriter log)
+{
+    var repo = config.Repos.FirstOrDefault(r => r.Repo == cmd.Repo);
+    if (repo is null) return $"unknown repo {cmd.Repo}";
+    if (cmd.Issue is not int n) return "missing issue number";
+    var add = cmd.Type == "prioritize";
+    var change = $"{(add ? "add" : "remove")} {IssueLabels.TopPriority} on {repo.Repo} #{n}";
+    if (dryRun) return $"dry run: would {change}";
+    try
+    {
+        if (add) await IssueLabels.MarkTopPriorityAsync(repo.Folder, n, CancellationToken.None);
+        else await IssueLabels.RemoveTopPriorityAsync(repo.Folder, n, CancellationToken.None);
+        return add ? $"marked {repo.Repo} #{n} as top priority" : $"removed top priority from {repo.Repo} #{n}";
+    }
+    catch (Exception e)
+    {
+        await log.WriteLineAsync($"{DateTime.Now:T} could not {change}: {e.Message}");
+        return $"could not {change}: {e.Message}";
+    }
 }
 
 // Adds the point to the document of its day, when it says something new.

@@ -173,6 +173,8 @@ public sealed class IssueStatus
     public bool InProgress { get; set; }
     public bool Blocked { get; set; }
     public bool Ignored { get; set; }
+    public bool TopPriority { get; set; }
+    public DateTimeOffset? PrioritySince { get; set; }
 }
 
 public sealed class DbStore(Container config, Container commands, Container state, Container events)
