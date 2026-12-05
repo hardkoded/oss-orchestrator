@@ -10,6 +10,28 @@ Orchestrates Claude Code sessions, one per GitHub issue, with a dashboard.
 - **Database**: Azure Cosmos DB free tier. Containers: `config`, `commands`, `state`, `events`.
 - **Webhook**: GitHub calls `POST /webhooks/github` on the web app. It checks the signature and records the event in `events`. The agent reads that container through the change feed and runs a pass right away. The pass reads the real state from GitHub, so the event only says "look now".
 
+## Local agents
+
+The agent also runs an MCP server for agents you start yourself on the same machine, at `http://127.0.0.1:5391/mcp` (change it with `ORC_MCP_URL`; only loopback addresses work). It has no login. The dashboard shows the URL on the Repos tab. In dry run the tools change nothing.
+
+A local agent claims an issue (`claim_issue`), which returns the worker prompt (`src/OssOrchestrator.Agent/Prompts/worker.md`). It reports a question with `report_needs_answer` and a wait with `update_issue_status`. The agent cannot send to it, so it reads messages about its PR with `get_messages`. A claim ignores work slots, max sessions and "Take new issues", and the session then counts toward the limits.
+
+Set up Claude Code once:
+
+```
+claude mcp add --scope user --transport http orc http://127.0.0.1:5391/mcp
+ln -s "$PWD/skills/orc-worker" ~/.claude-personal/skills/orc-worker
+```
+
+Then run `/orc-worker owner/repo [issue]` in a new session.
+
+For fx:
+
+```
+fx mcp add orc http://127.0.0.1:5391/mcp
+ln -s "$PWD/skills/orc-worker" ~/.fx/skills/orc-worker
+```
+
 ## History
 
 After each pass the agent records the totals of all repos in `state`: open issues, PRs merged in the last 24 hours, open sessions and sessions that use a work slot. There is one document per UTC day (`history-yyyy-MM-dd`). A point is added when a number changes, or after an hour. A pass that could not read all of GitHub is not recorded. Once, the agent rebuilds the open and merged counts of the past 30 days from GitHub (`history-backfill`). The dashboard's History tab charts the last 30 days.

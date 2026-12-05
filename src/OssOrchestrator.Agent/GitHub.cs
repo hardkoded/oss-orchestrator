@@ -81,6 +81,36 @@ public sealed class GitHub
             .ToList();
     }
 
+    /// <summary>
+    /// Reads when each free top priority issue was marked, which orders them. Without the time the issue is still top
+    /// priority and goes after the others.
+    /// </summary>
+    public async Task<IReadOnlyList<IssueInfo>> WithPriorityTimesAsync(RepoDoc repo, IReadOnlyList<IssueInfo> list, TextWriter log, CancellationToken ct)
+    {
+        var result = list.ToList();
+        for (var i = 0; i < result.Count; i++)
+        {
+            var issue = result[i];
+            if (!issue.TopPriority || issue.Assigned || issue.InProgress || issue.Blocked || repo.Ignored.Contains(issue.Number)) continue;
+            try
+            {
+                var history = await LabelHistoryAsync(repo.Folder, repo.Repo, issue.Number, ct);
+                result[i] = issue with { PrioritySince = IssueLabels.TopPrioritySince(history) };
+            }
+            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read when {repo.Repo}#{issue.Number} was marked {IssueLabels.TopPriority}: {e.Message}"); }
+        }
+        return result;
+    }
+
+    /// <summary>The labels of one issue. Label names ignore case on GitHub.</summary>
+    public async Task<IReadOnlySet<string>> LabelsAsync(string folder, int issue, CancellationToken ct)
+    {
+        using var doc = JsonDocument.Parse(await RunAsync(folder, ct, "issue", "view", issue.ToString(), "--json", "labels"));
+        return doc.RootElement.GetProperty("labels").EnumerateArray()
+            .Select(l => l.GetProperty("name").GetString() ?? "")
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
     /// <summary>Open PRs. The issue is the first number in the branch name (fix/1531-short-name), as the worker brief asks.</summary>
     public async Task<IReadOnlyList<PrInfo>> OpenPrsAsync(string folder, CancellationToken ct)
     {

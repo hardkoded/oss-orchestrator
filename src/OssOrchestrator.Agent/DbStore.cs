@@ -57,6 +57,8 @@ public sealed class StateDoc
     public List<RepoStatus> Repos { get; set; } = [];
     public List<SessionStatus> Sessions { get; set; } = [];
     public List<RepoIssues> Issues { get; set; } = [];
+    /// <summary>Where local agents reach the MCP server, on the agent's machine. Null when it did not start.</summary>
+    public string? McpUrl { get; set; }
     /// <summary>Issues closed in the last 24 hours, across all repos.</summary>
     public int ClosedLast24h { get; set; }
 }
@@ -152,9 +154,12 @@ public sealed class SessionStatus
     public bool PrDraft { get; set; }
     /// <summary>pending, building, ready, failed or conflicted.</summary>
     public string PrStatus { get; set; } = "pending";
-    /// <summary>The cloud session's id and link.</summary>
+    /// <summary>The session's id, and the link of a cloud one.</summary>
     public string? CloudSessionId { get; set; }
     public string? CloudSessionUrl { get; set; }
+    public bool Local { get; set; }
+    /// <summary>What a local agent asked, while it waits for the answer.</summary>
+    public string? Question { get; set; }
     /// <summary>When the agent launched the session. Null for one it did not launch.</summary>
     public DateTimeOffset? StartedAt { get; set; }
 }
@@ -177,7 +182,14 @@ public sealed class IssueStatus
     public DateTimeOffset? PrioritySince { get; set; }
 }
 
-public sealed class DbStore(Container config, Container commands, Container state, Container events)
+/// <summary>The config document, which the passes and the MCP tools read and save.</summary>
+public interface IConfigStore
+{
+    Task<ConfigDoc> LoadConfigAsync(string panelReposPath);
+    Task SaveConfigAsync(ConfigDoc doc);
+}
+
+public sealed class DbStore(Container config, Container commands, Container state, Container events) : IConfigStore
 {
     public static DbStore Connect(string endpoint, string key)
     {

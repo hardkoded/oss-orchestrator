@@ -40,7 +40,23 @@ public static class IssueLabels
         await EditAsync(folder, issue, "--add-label", WaitingOn, ct);
     }
 
-    /// <summary>Removes the needs-answer label of a worker that waits on blockers now, so its question is over.</summary>
+    /// <summary>Adds the needs-answer label for a local agent that asked a question.</summary>
+    public static async Task MarkNeedsAnswerAsync(string folder, int issue, CancellationToken ct)
+    {
+        await RunAsync(folder, ct, "label", "create", NeedsAnswer);   // fails when the label is already there
+        await EditAsync(folder, issue, "--add-label", NeedsAnswer, ct);
+    }
+
+    /// <summary>Names the blockers of a local agent in a comment, then adds the waiting-on label.</summary>
+    public static async Task MarkBlockedByAsync(string folder, int issue, IReadOnlyList<int> blockers, CancellationToken ct)
+    {
+        var body = $"{string.Join('\n', blockers.Select(n => $"<!-- orc:blocked-by #{n} -->"))}\nWaiting on {string.Join(", ", blockers.Select(n => $"#{n}"))}.";
+        var (exitCode, stderr) = await RunAsync(folder, ct, "issue", "comment", issue.ToString(), "--body", body);
+        if (exitCode != 0) throw new InvalidOperationException($"could not comment on #{issue}: {stderr.Trim()}");
+        await MarkWaitingOnAsync(folder, issue, ct);
+    }
+
+    /// <summary>Removes the needs-answer label, once the question is over.</summary>
     public static Task RemoveNeedsAnswerAsync(string folder, int issue, CancellationToken ct) =>
         EditAsync(folder, issue, "--remove-label", NeedsAnswer, ct);
 

@@ -92,6 +92,7 @@
                         @if (n.InCycle) { <span class="chip bad">⚠ these wait on each other</span> }
                         @if (SessionGroups.MayBeStuck(s, now)) { <span class="chip warn">⚠ may be stuck</span> }
                         @if (s.PrDraft) { <span class="chip">draft PR</span> }
+                        @if (s.Local) { <span class="chip">local</span> }
                     </span>
                 </a>
                 @if (url is not null)
@@ -225,6 +226,16 @@
                     <button form="act" name="cmd" value="sessions|||@(config.MaxSessions - 1)" aria-label="Fewer max sessions" disabled="@(limitWaits || config.MaxSessions <= 1)">−</button>
                     <input id="max-sessions" type="text" inputmode="numeric" data-max="20" value="@config.MaxSessions" data-cmd="sessions|||" aria-label="Max sessions" disabled="@limitWaits" />
                     <button form="act" name="cmd" value="sessions|||@(config.MaxSessions + 1)" aria-label="More max sessions" disabled="@(limitWaits || config.MaxSessions >= 20)">+</button>
+                </div>
+            }
+            @if (state?.McpUrl is { } mcp)
+            {
+                <div class="repo mcp">
+                    <b>Local agents</b>
+                    <span class="sub">MCP server on the agent's machine</span>
+                    <code>@mcp</code>
+                    <span class="sub">Connect Claude Code:</span>
+                    <code>claude mcp add --scope user --transport http orc @mcp</code>
                 </div>
             }
         </aside>
@@ -481,6 +492,13 @@
                         @if (s.PrNumber is int pr) { <text>· PR @pr (@s.PrStatus)</text> }
                         @if (s.StartedAt is { } started) { <text>· started </text><time data-local datetime="@started.ToString("O")">@started.UtcDateTime.ToString("MM-dd HH:mm") UTC</time> }
                     </p>
+                    @if (s.Local) { <p class="chip">local agent</p> }
+                    @if (s.Question is not null)
+                    {
+                        <h3>Question</h3>
+                        <p class="question">@s.Question</p>
+                        <p class="sub">Answer in the local agent's session.</p>
+                    }
                     @if (SessionGroups.MayBeStuck(s, now)) { <p class="chip warn">⚠ No PR yet. It may be stuck.</p> }
                     @if (n.InCycle) { <p class="chip bad">⚠ These sessions wait on each other.</p> }
                     @if (n.Group == SessionGroup.Waiting)
@@ -536,7 +554,7 @@
                         <a class="button" href="@IssueUrl(s.Repo, s.Issue)" target="_blank" rel="noopener">Open issue ↗</a>
                         @if (s.PrUrl is not null && url != s.PrUrl) { <a class="button" href="@s.PrUrl" target="_blank" rel="noopener">Open PR ↗</a> }
                         <button class="quiet park" form="act" name="cmd" value="block_session|@s.Repo|@s.Issue" disabled="@parkWaits"
-                                data-confirm="Park #@s.Issue? The orchestrator stops tracking it and adds the blocked label. The cloud session keeps running.">
+                                data-confirm="Park #@s.Issue? The orchestrator stops tracking it and adds the blocked label. The @(s.Local ? "local" : "cloud") session keeps running.">
                             @(parkWaits ? "Waiting for the agent" : "Park issue")
                         </button>
                     </div>

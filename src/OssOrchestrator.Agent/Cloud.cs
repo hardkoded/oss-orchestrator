@@ -2,18 +2,24 @@ using System.Diagnostics;
 
 namespace OssOrchestrator.Agent;
 
-/// <summary>A cloud session started for an issue. Id and Url are the claude.ai session the routine returned.</summary>
+/// <summary>A session on an issue. For a cloud one, Id and Url are the claude.ai session the routine returned.</summary>
 public sealed class CloudDoc
 {
     public string Id { get; set; } = "";
     public string Url { get; set; } = "";
     public DateTimeOffset CreatedAt { get; set; }
+    /// <summary>True for a local agent that claimed the issue through the MCP server. It has no Url.</summary>
+    public bool Local { get; set; }
+    /// <summary>What a local agent asked the user.</summary>
+    public string? Question { get; set; }
+    /// <summary>Messages a local agent has not read yet. It cannot be sent to, so it asks for them.</summary>
+    public List<string> Messages { get; set; } = [];
 }
 
 /// <summary>Starts cloud sessions by firing the routine, and sends messages to running ones.</summary>
 public static class CloudSessions
 {
-    /// <summary>The routine that holds the four repos and the worker prompt. Its URL and trigger are fixed.</summary>
+    /// <summary>The routine that holds the repos and the worker prompt. Its URL and trigger are fixed.</summary>
     private const string RoutineFireUrl = "https://api.anthropic.com/v1/claude_code/routines/trig_01RwJHyFQQigx4yDhVwN7Q93/fire";
 
     /// <summary>

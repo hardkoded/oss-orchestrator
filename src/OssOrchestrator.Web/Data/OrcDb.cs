@@ -51,6 +51,8 @@ public sealed class StateDoc
     public List<RepoStatus> Repos { get; set; } = [];
     public List<SessionStatus> Sessions { get; set; } = [];
     public List<RepoIssues> Issues { get; set; } = [];
+    /// <summary>Where local agents reach the MCP server, on the agent's machine. Null when it did not start.</summary>
+    public string? McpUrl { get; set; }
     /// <summary>Issues closed in the last 24 hours, across all repos.</summary>
     public int ClosedLast24h { get; set; }
 }
@@ -80,6 +82,10 @@ public sealed class SessionStatus
     public string PrStatus { get; set; } = "pending";
     public string? CloudSessionId { get; set; }
     public string? CloudSessionUrl { get; set; }
+    /// <summary>True for a local agent. It has no link.</summary>
+    public bool Local { get; set; }
+    /// <summary>What a local agent asked, while it waits for the answer.</summary>
+    public string? Question { get; set; }
     /// <summary>When the agent launched the session. Null for one it did not launch.</summary>
     public DateTimeOffset? StartedAt { get; set; }
 }
