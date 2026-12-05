@@ -73,6 +73,18 @@ public class LocalAgentTests
     }
 
     [Theory]
+    [InlineData(8)]   // a cloud session
+    [InlineData(9)]   // the session ended
+    public async Task Messages_of_no_local_session_are_not_an_error(int issue)
+    {
+        var repo = Repo();
+        repo.Cloud["8"] = new CloudDoc { Messages = ["Not yours."] };
+        var tools = new OrcTools(Context(repo));
+
+        Assert.Contains("stop calling get_messages", await tools.GetMessagesAsync("o/a", issue));
+    }
+
+    [Theory]
     [InlineData("o/other", 7, false)]
     [InlineData("o/a", 8, false)]   // a cloud session
     [InlineData("o/a", 9, false)]   // no session
@@ -84,7 +96,7 @@ public class LocalAgentTests
         repo.Cloud["8"] = new CloudDoc();
         var tools = new OrcTools(Context(repo, dryRun));
 
-        await Assert.ThrowsAsync<McpException>(() => tools.GetMessagesAsync(name, issue));
+        await Assert.ThrowsAsync<McpException>(() => tools.ReportNeedsAnswerAsync(name, issue, "Which one?", ["a"]));
     }
 
     [Fact]

@@ -110,8 +110,13 @@ public sealed class OrcTools(OrcContext orc)
         [Description("owner/name")] string repo,
         int issue,
         CancellationToken ct = default) =>
-        RunSessionAsync(repo, issue, ct, async (config, _, session) =>
+        RunAsync(repo, ct, async (config, settings) =>
         {
+            // A worker polls until its PR is merged, and the pass that sees the merge ends the session first. So this is no error.
+            if (LocalSession(settings, issue) is not { } session)
+                return $"{repo}#{issue} has no local session. It ends when the PR is merged or closed, the issue is closed or the user parks it. " +
+                    "Check them, then stop calling get_messages. If the PR is merged or closed, remove your worktree. " +
+                    "If you never claimed it, check the number.";
             if (session.Messages.Count == 0) return "No new messages.";
             var text = string.Join("\n", session.Messages);
             session.Messages.Clear();
@@ -121,9 +126,12 @@ public sealed class OrcTools(OrcContext orc)
 
     private Task<string> RunSessionAsync(string repo, int issue, CancellationToken ct, Func<ConfigDoc, RepoDoc, CloudDoc, Task<string>> action) =>
         RunAsync(repo, ct, (config, settings) =>
-            settings.Cloud.TryGetValue(issue.ToString(), out var session) && session.Local
+            LocalSession(settings, issue) is { } session
                 ? action(config, settings, session)
                 : throw new McpException($"{repo}#{issue} has no local session. Claim it with claim_issue first."));
+
+    private static CloudDoc? LocalSession(RepoDoc settings, int issue) =>
+        settings.Cloud.GetValueOrDefault(issue.ToString()) is { Local: true } session ? session : null;
 
     /// <summary>Runs a tool on a fresh config, never during a pass. The SDK hides the message of any other exception.</summary>
     private async Task<string> RunAsync(string repo, CancellationToken ct, Func<ConfigDoc, RepoDoc, Task<string>> action)
