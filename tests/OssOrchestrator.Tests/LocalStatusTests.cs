@@ -5,12 +5,6 @@ namespace OssOrchestrator.Tests;
 /// <summary>Runs the status tools against a fake gh on the PATH, which records each call.</summary>
 public sealed class LocalStatusTests : IDisposable
 {
-    private sealed class MemoryStore(ConfigDoc config) : IConfigStore
-    {
-        public Task<ConfigDoc> LoadConfigAsync(string panelReposPath) => Task.FromResult(config);
-        public Task SaveConfigAsync(ConfigDoc doc) => Task.CompletedTask;
-    }
-
     private readonly string _dir = Directory.CreateTempSubdirectory("orc-gh").FullName;
     private readonly string? _path = Environment.GetEnvironmentVariable("PATH");
     private readonly CloudDoc _session = new() { Local = true };
@@ -27,8 +21,10 @@ public sealed class LocalStatusTests : IDisposable
             """);
         if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(gh, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Environment.SetEnvironmentVariable("PATH", $"{_dir}{Path.PathSeparator}{_path}");
-        var repo = new RepoDoc { Repo = "o/a", Folder = "/nowhere/a", Cloud = { ["7"] = _session } };
-        _tools = new OrcTools(new OrcContext(new MemoryStore(new ConfigDoc { Repos = [repo] }), "", false, TextWriter.Null));
+        var repo = new RepoDoc { Repo = "o/a", Folder = "/nowhere/a" };
+        var store = new MemoryStore(new ConfigDoc { Repos = [repo] });
+        store.Local.Sessions["o/a#7"] = _session;
+        _tools = new OrcTools(new OrcContext(store, "", false, TextWriter.Null));
     }
 
     public void Dispose()

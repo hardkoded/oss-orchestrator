@@ -7,17 +7,14 @@ namespace OssOrchestrator.Tests;
 
 public class LocalAgentTests
 {
-    private sealed class MemoryStore(ConfigDoc config) : IConfigStore
-    {
-        public int Saves { get; private set; }
-        public Task<ConfigDoc> LoadConfigAsync(string panelReposPath) => Task.FromResult(config);
-        public Task SaveConfigAsync(ConfigDoc doc) { Saves++; return Task.CompletedTask; }
-    }
-
     private static RepoDoc Repo() => new() { Repo = "o/a", Folder = "/nowhere/a" };
 
-    private static OrcContext Context(RepoDoc repo, bool dryRun = false) =>
-        new(new MemoryStore(new ConfigDoc { Repos = [repo] }), "", dryRun, TextWriter.Null);
+    private static OrcContext Context(RepoDoc repo, bool dryRun = false, params (int Issue, CloudDoc Session)[] sessions)
+    {
+        var store = new MemoryStore(new ConfigDoc { Repos = [repo] });
+        foreach (var (issue, session) in sessions) store.Local.Sessions[LocalDoc.Key(repo.Repo, issue)] = session;
+        return new(store, "", dryRun, TextWriter.Null);
+    }
 
     private static IssueInfo[] Issues =>
     [
@@ -64,37 +61,62 @@ public class LocalAgentTests
     [Fact]
     public async Task Messages_are_read_once()
     {
-        var repo = Repo();
-        repo.Cloud["7"] = new CloudDoc { Local = true, Messages = ["The build is red."] };
-        var tools = new OrcTools(Context(repo));
+        var orc = Context(Repo(), sessions: (7, new CloudDoc { Local = true }));
+        var store = (MemoryStore)orc.Store;
+        var tools = new OrcTools(orc);
 
+        Assert.Equal("No new messages.", await tools.GetMessagesAsync("o/a", 7));
+        Assert.Equal(0, store.LocalSaves);
+        Assert.True(await orc.AddMessageAsync("o/a#7", "The build is red."));
+        Assert.False(await orc.AddMessageAsync("o/a#7", "The build is red."));
+        Assert.Null(await orc.AddMessageAsync("o/a#9", "No session."));
         Assert.Equal("The build is red.", await tools.GetMessagesAsync("o/a", 7));
         Assert.Equal("No new messages.", await tools.GetMessagesAsync("o/a", 7));
     }
 
+    [Fact]
+    public async Task A_pass_ends_a_session_without_a_tool_waiting()
+    {
+        var orc = Context(Repo(), sessions: [(7, new CloudDoc { Local = true }), (8, new CloudDoc { Local = true })]);
+
+        await orc.ForgetAsync("o/a#7");
+
+        Assert.Equal(["o/a#8"], ((MemoryStore)orc.Store).Local.Sessions.Keys);
+    }
+
+    [Fact]
+    public void A_session_an_older_agent_saved_in_the_config_moves_to_the_local_document()
+    {
+        var repo = Repo();
+        repo.Cloud["7"] = new CloudDoc { Local = true };
+        repo.Cloud["8"] = new CloudDoc();
+        var local = new LocalDoc();
+        local.Sessions["o/a#9"] = new CloudDoc { Local = true };
+
+        Assert.True(local.Attach(new ConfigDoc { Repos = [repo] }));
+
+        Assert.Equal(["o/a#7", "o/a#9"], local.Sessions.Keys.Order());
+        Assert.Equal(["7", "8", "9"], repo.Cloud.Keys.Order());
+        Assert.False(local.Attach(new ConfigDoc { Repos = [repo] }));
+    }
+
     [Theory]
-    [InlineData(8)]   // a cloud session
+    [InlineData(8)]   // a cloud session or none
     [InlineData(9)]   // the session ended
     public async Task Messages_of_no_local_session_are_not_an_error(int issue)
     {
-        var repo = Repo();
-        repo.Cloud["8"] = new CloudDoc { Messages = ["Not yours."] };
-        var tools = new OrcTools(Context(repo));
+        var tools = new OrcTools(Context(Repo(), sessions: (7, new CloudDoc { Local = true })));
 
         Assert.Contains("stop calling get_messages", await tools.GetMessagesAsync("o/a", issue));
     }
 
     [Theory]
     [InlineData("o/other", 7, false)]
-    [InlineData("o/a", 8, false)]   // a cloud session
-    [InlineData("o/a", 9, false)]   // no session
+    [InlineData("o/a", 8, false)]   // no session
     [InlineData("o/a", 7, true)]    // dry run
     public async Task A_tool_refuses_what_is_not_its_own(string name, int issue, bool dryRun)
     {
-        var repo = Repo();
-        repo.Cloud["7"] = new CloudDoc { Local = true };
-        repo.Cloud["8"] = new CloudDoc();
-        var tools = new OrcTools(Context(repo, dryRun));
+        var tools = new OrcTools(Context(Repo(), dryRun, (7, new CloudDoc { Local = true })));
 
         await Assert.ThrowsAsync<McpException>(() => tools.ReportNeedsAnswerAsync(name, issue, "Which one?", ["a"]));
     }

@@ -49,11 +49,23 @@ catch (Exception e)
 
 while (true)
 {
-    await orc.Gate.WaitAsync();
     try
     {
         var config = await db.LoadConfigAsync(panelRepos);
         GhEnv.Register(config);
+        // The sessions of local agents live in their own document, so the MCP tools never wait for a pass.
+        await orc.Local.WaitAsync();
+        try
+        {
+            var local = await db.LoadLocalAsync();
+            // A session an older agent saved in the config moves out of it, so it cannot come back after it ended.
+            if (local.Attach(config))
+            {
+                await db.SaveLocalAsync(local);
+                await db.SaveConfigAsync(config);
+            }
+        }
+        finally { orc.Local.Release(); }
         // "repo#issue" -> the PR state a worker was last told about, so a red or conflicted PR is not repeated every pass.
         // It lives in the database, so it survives an agent restart.
         var nudgeDoc = await db.LoadNudgesAsync();
@@ -65,7 +77,7 @@ while (true)
             var result = cmd.Type switch
             {
                 "unblock" => await UnblockAsync(config, cmd, dryRun, log),
-                "block_session" => await BlockSessionAsync(config, cmd, dryRun, log),
+                "block_session" => await BlockSessionAsync(config, cmd, dryRun, orc, log),
                 "prioritize" or "unprioritize" => await PrioritizeAsync(config, cmd, dryRun, log),
                 _ => Applier.Apply(config, cmd),
             };
@@ -142,6 +154,7 @@ while (true)
                 if (!open || (done?.ContainsKey(number) ?? false))
                 {
                     repo.Cloud.Remove(issueKey);
+                    if (doc.Local) await orc.ForgetAsync(LocalDoc.Key(repo.Repo, number));
                     cloudChanged = true;
                     continue;
                 }
@@ -324,56 +337,64 @@ while (true)
         var unsaved = false;
         foreach (var launch in plan)
         {
-            var repo = config.Repos.First(r => r.Repo == launch.Repo);
-            if (!dryRun)
+            // A claim and a launch of one issue must not overlap, or two agents work on it. So a launch holds the claims
+            // from the check to the saved config, and a local agent that claimed the issue meanwhile wins.
+            if (!dryRun) await orc.Claims.WaitAsync();
+            try
             {
-                try
+                if ((await db.LoadLocalAsync()).Sessions.ContainsKey(LocalDoc.Key(launch.Repo, launch.Issue))) continue;
+                var repo = config.Repos.First(r => r.Repo == launch.Repo);
+                if (!dryRun)
                 {
-                    await Brief.SyncReferenceAsync(repo.Repo, CancellationToken.None);
+                    try
+                    {
+                        await Brief.SyncReferenceAsync(repo.Repo, CancellationToken.None);
+                    }
+                    catch (Exception e)
+                    {
+                        await log.WriteLineAsync($"{DateTime.Now:T} could not sync the reference fork for {repo.Repo}: {e.Message}");
+                    }
                 }
-                catch (Exception e)
+                if (dryRun)
                 {
-                    await log.WriteLineAsync($"{DateTime.Now:T} could not sync the reference fork for {repo.Repo}: {e.Message}");
+                    await log.WriteLineAsync($"{DateTime.Now:T} [dry-run] would launch {repo.Repo}#{launch.Issue} in the cloud");
+                }
+                else
+                {
+                    try
+                    {
+                        var cloud = await CloudSessions.LaunchRoutineAsync(repo.Repo, launch.Issue, CancellationToken.None);
+                        repo.Cloud[launch.Issue.ToString()] = cloud;
+                        await log.WriteLineAsync($"{DateTime.Now:T} started cloud session for {repo.Repo}#{launch.Issue}: {cloud.Url}");
+                    }
+                    catch (Exception e)
+                    {
+                        await log.WriteLineAsync($"{DateTime.Now:T} could not start a cloud session for {repo.Repo}#{launch.Issue}: {e.Message}");
+                        continue;
+                    }
+                }
+                if (!dryRun)
+                {
+                    // The session is already running, so the issue must not be planned again. The in-progress label is what
+                    // stops that, so a failed save never skips the label. It is tried again at the end of the pass.
+                    repo.Launched[launch.Issue.ToString()] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    try { await db.SaveConfigAsync(config); unsaved = false; }
+                    catch (Exception e)
+                    {
+                        unsaved = true;
+                        await log.WriteLineAsync($"{DateTime.Now:T} launched {repo.Repo}#{launch.Issue} ({repo.Cloud.GetValueOrDefault(launch.Issue.ToString())?.Url}) but could not save it: {e.Message}");
+                    }
+                    try
+                    {
+                        await IssueLabels.MarkInProgressAsync(repo.Folder, launch.Issue, CancellationToken.None);
+                    }
+                    catch (Exception e)
+                    {
+                        await log.WriteLineAsync($"{DateTime.Now:T} launched #{launch.Issue} but could not label it: {e.Message}");
+                    }
                 }
             }
-            if (dryRun)
-            {
-                await log.WriteLineAsync($"{DateTime.Now:T} [dry-run] would launch {repo.Repo}#{launch.Issue} in the cloud");
-            }
-            else
-            {
-                try
-                {
-                    var cloud = await CloudSessions.LaunchRoutineAsync(repo.Repo, launch.Issue, CancellationToken.None);
-                    repo.Cloud[launch.Issue.ToString()] = cloud;
-                    await log.WriteLineAsync($"{DateTime.Now:T} started cloud session for {repo.Repo}#{launch.Issue}: {cloud.Url}");
-                }
-                catch (Exception e)
-                {
-                    await log.WriteLineAsync($"{DateTime.Now:T} could not start a cloud session for {repo.Repo}#{launch.Issue}: {e.Message}");
-                    continue;
-                }
-            }
-            if (!dryRun)
-            {
-                // The session is already running, so the issue must not be planned again. The in-progress label is what
-                // stops that, so a failed save never skips the label. It is tried again at the end of the pass.
-                repo.Launched[launch.Issue.ToString()] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                try { await db.SaveConfigAsync(config); unsaved = false; }
-                catch (Exception e)
-                {
-                    unsaved = true;
-                    await log.WriteLineAsync($"{DateTime.Now:T} launched {repo.Repo}#{launch.Issue} ({repo.Cloud.GetValueOrDefault(launch.Issue.ToString())?.Url}) but could not save it: {e.Message}");
-                }
-                try
-                {
-                    await IssueLabels.MarkInProgressAsync(repo.Folder, launch.Issue, CancellationToken.None);
-                }
-                catch (Exception e)
-                {
-                    await log.WriteLineAsync($"{DateTime.Now:T} launched #{launch.Issue} but could not label it: {e.Message}");
-                }
-            }
+            finally { if (!dryRun) orc.Claims.Release(); }
         }
 
         // A worker on a PR that is red or conflicted is told so, by a message to its cloud session.
@@ -548,8 +569,6 @@ while (true)
         await log.WriteLineAsync($"{DateTime.Now:T} pass failed: {e.Message}");
     }
 
-    finally { orc.Gate.Release(); }
-
     await WaitForNextPassAsync(db, feed, orc, intervalSec, woke, log);
 }
 
@@ -564,11 +583,11 @@ async Task<bool> SendToSessionAsync(ConfigDoc config, SessionInfo sess, string t
         await log.WriteLineAsync($"[dry-run] would send to {key} (session {sess.CloudSessionId}): {text}");
         return true;
     }
-    if (config.Repos.First(r => r.Repo == sess.Repo).Cloud.GetValueOrDefault(sess.Issue.ToString()) is { Local: true } local)
+    if (config.Repos.First(r => r.Repo == sess.Repo).Cloud.GetValueOrDefault(sess.Issue.ToString()) is { Local: true })
     {
-        if (local.Messages.Contains(text)) return true;
-        local.Messages.Add(text);
-        await db.SaveConfigAsync(config);
+        // Already kept: nothing to add. Gone: the callers log it as a session they could not reach.
+        if (await orc.AddMessageAsync(LocalDoc.Key(sess.Repo, sess.Issue), text) is not bool added) return false;
+        if (!added) return true;
     }
     else if (!await CloudSessions.SendAsync(sess.CloudSessionId, text, CancellationToken.None)) return false;
     await log.WriteLineAsync($"{DateTime.Now:T} sent to {key} (session {sess.CloudSessionId}): {text}");
@@ -584,7 +603,7 @@ async Task EnsureWorkerLoginAsync()
 }
 
 // Blocks an issue and releases its session. The blocked label is set first: if that fails, the session keeps running.
-static async Task<string> BlockSessionAsync(ConfigDoc config, CommandDoc cmd, bool dryRun, TextWriter log)
+static async Task<string> BlockSessionAsync(ConfigDoc config, CommandDoc cmd, bool dryRun, OrcContext orc, TextWriter log)
 {
     var repo = config.Repos.FirstOrDefault(r => r.Repo == cmd.Repo);
     if (repo is null) return $"unknown repo {cmd.Repo}";
@@ -599,7 +618,8 @@ static async Task<string> BlockSessionAsync(ConfigDoc config, CommandDoc cmd, bo
         await log.WriteLineAsync($"{DateTime.Now:T} could not block {repo.Repo}#{n}: {e.Message}");
         return $"could not block {repo.Repo} #{n}: {e.Message}";
     }
-    repo.Cloud.Remove(n.ToString());   // a cloud session is no longer tracked; it keeps running in claude.ai
+    // A cloud session is no longer tracked; it keeps running in claude.ai. A local agent is told by its next get_messages.
+    if (repo.Cloud.Remove(n.ToString(), out var released) && released.Local) await orc.ForgetAsync(LocalDoc.Key(repo.Repo, n));
     // The session is released, so the issue is no longer in progress.
     try { await IssueLabels.RemoveInProgressAsync(repo.Folder, n, CancellationToken.None); }
     catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not clear in-progress on {repo.Repo}#{n}: {e.Message}"); }

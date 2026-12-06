@@ -182,11 +182,39 @@ public sealed class IssueStatus
     public DateTimeOffset? PrioritySince { get; set; }
 }
 
-/// <summary>The config document, which the passes and the MCP tools read and save.</summary>
+/// <summary>
+/// The sessions of local agents, by "owner/name#issue". The MCP tools own this document, so they never wait for a pass,
+/// which saves the whole config. The config never holds them: a pass attaches them to its repos in memory.
+/// </summary>
+public sealed class LocalDoc
+{
+    public string Id { get; set; } = "local";
+    public Dictionary<string, CloudDoc> Sessions { get; set; } = [];
+
+    public static string Key(string repo, int issue) => $"{repo}#{issue}";
+
+    /// <summary>Puts the sessions into the repos' Cloud maps. A local session an older agent saved in the config moves here. True when one did.</summary>
+    public bool Attach(ConfigDoc config)
+    {
+        var moved = false;
+        foreach (var repo in config.Repos)
+        {
+            foreach (var (issue, session) in repo.Cloud.Where(kv => kv.Value.Local).ToList())
+                moved |= Sessions.TryAdd(Key(repo.Repo, int.Parse(issue)), session);
+            foreach (var (key, session) in Sessions.Where(kv => kv.Key.StartsWith(repo.Repo + "#", StringComparison.Ordinal)))
+                repo.Cloud[key[(repo.Repo.Length + 1)..]] = session;
+        }
+        return moved;
+    }
+}
+
+/// <summary>The config document, which the passes read and save, and the local sessions, which the MCP tools read and save.</summary>
 public interface IConfigStore
 {
     Task<ConfigDoc> LoadConfigAsync(string panelReposPath);
     Task SaveConfigAsync(ConfigDoc doc);
+    Task<LocalDoc> LoadLocalAsync();
+    Task SaveLocalAsync(LocalDoc doc);
 }
 
 public sealed class DbStore(Container config, Container commands, Container state, Container events) : IConfigStore
@@ -216,7 +244,28 @@ public sealed class DbStore(Container config, Container commands, Container stat
         }
     }
 
-    public Task SaveConfigAsync(ConfigDoc doc) => Retry.WriteAsync(() => config.UpsertItemAsync(doc, new PartitionKey(doc.Id)));
+    /// <summary>Saves the config without the local sessions a pass attached: those live in the local document.</summary>
+    public async Task SaveConfigAsync(ConfigDoc doc)
+    {
+        var local = doc.Repos.SelectMany(r => r.Cloud.Where(kv => kv.Value.Local).Select(kv => (r, kv.Key, kv.Value))).ToList();
+        foreach (var (repo, issue, _) in local) repo.Cloud.Remove(issue);
+        try { await Retry.WriteAsync(() => config.UpsertItemAsync(doc, new PartitionKey(doc.Id))); }
+        finally { foreach (var (repo, issue, session) in local) repo.Cloud[issue] = session; }
+    }
+
+    public async Task<LocalDoc> LoadLocalAsync()
+    {
+        try
+        {
+            return (await config.ReadItemAsync<LocalDoc>("local", new PartitionKey("local"))).Resource;
+        }
+        catch (CosmosException e) when (e.StatusCode == HttpStatusCode.NotFound)
+        {
+            return new LocalDoc();
+        }
+    }
+
+    public Task SaveLocalAsync(LocalDoc doc) => Retry.WriteAsync(() => config.UpsertItemAsync(doc, new PartitionKey(doc.Id)));
 
     public async Task<List<CommandDoc>> PendingCommandsAsync()
     {
