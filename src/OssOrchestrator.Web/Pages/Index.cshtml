@@ -559,7 +559,14 @@
                     @if (s.Transcript is not null)
                     {
                         <h3>Latest messages</h3>
-                        <pre class="transcript">@s.Transcript</pre>
+                        <label class="txfilterwrap"><input type="checkbox" class="txfilter" checked /> Assistant only</label>
+                        <pre class="transcript" data-filter="assistant">
+                            @foreach (var line in s.Transcript.Split('\n'))
+                            {
+                                var kind = line.Trim().Length == 0 ? "empty" : line.StartsWith("· ") ? "tool" : line.StartsWith("> ") ? "user" : "assistant";
+                                <div class="txline" data-kind="@kind">@(line.Length == 0 ? "\u00A0" : line)</div>
+                            }
+                        </pre>
                     }
                     @if (s.Question is not null)
                     {

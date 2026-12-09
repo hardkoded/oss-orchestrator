@@ -44,6 +44,9 @@ body[data-view=sessions] [data-pane=sessions], body[data-view=backlog] [data-pan
 .messageform { display:flex; gap:8px; margin-top:12px; }
 .messageform input { flex:1; min-width:0; }
 .transcript { white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow:auto; font-size:12px; background:var(--plane); border:1px solid var(--line); border-radius:8px; padding:8px; margin:8px 0; }
+.transcript[data-filter=assistant] .txline[data-kind!=assistant] { display:none; }
+.txfilterwrap { display:flex; gap:6px; align-items:center; font-size:12px; color:var(--muted); }
+.txfilterwrap input { min-height:0; width:16px; height:16px; }
 .repos { display:none; padding:4px 16px; background:var(--surface); }
 body[data-view=repos] .repos { display:block; grid-column:1 / -1; }
 body:not([data-view=sessions]) .detail { display:none; }

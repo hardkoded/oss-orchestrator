@@ -260,6 +260,13 @@
     // A typed number is sent on Enter, or when the reader leaves the box.
     document.addEventListener("change", function (e) {
         var box = e.target;
+        // The transcript's "Assistant only" checkbox (checked by default): show every line when unticked.
+        if (box.classList.contains("txfilter")) {
+            var card = box.closest(".card");
+            var pre = card && card.querySelector(".transcript");
+            if (pre) pre.dataset.filter = box.checked ? "assistant" : "all";
+            return;
+        }
         if (!box.dataset.cmd) return;
         // The old number comes back when the new one is wrong or could not be sent.
         var restore = function () { box.value = box.defaultValue; };
