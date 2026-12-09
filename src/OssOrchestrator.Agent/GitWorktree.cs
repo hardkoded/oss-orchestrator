@@ -8,11 +8,11 @@ namespace OssOrchestrator.Agent;
 /// </summary>
 public static class GitWorktree
 {
-    /// <summary>Where a session's worktree goes: &lt;pwd&gt;/&lt;repo short name&gt;-&lt;issue&gt;.</summary>
+    /// <summary>Where a session's worktree goes: &lt;pwd&gt;/&lt;repo short name&gt;-&lt;issue&gt;, with the pwd as this machine knows it.</summary>
     public static string PathFor(string pwd, string repo, int issue)
     {
         var shortName = repo[(repo.IndexOf('/') + 1)..];
-        return Path.Combine(pwd, $"{shortName}-{issue}");
+        return Path.Combine(RepoPaths.Normalize(pwd), $"{shortName}-{issue}");
     }
 
     /// <summary>The branch a managed session works on. The first number in the name links the PR to the issue.</summary>
@@ -26,7 +26,7 @@ public static class GitWorktree
     {
         var path = PathFor(pwd, repo, issue);
         if (Directory.Exists(path)) return (false, $"worktree path already exists: {path}");
-        if (!Directory.Exists(pwd)) return (false, $"worktree folder does not exist: {pwd}");
+        if (!Directory.Exists(RepoPaths.Normalize(pwd))) return (false, $"worktree folder does not exist: {RepoPaths.Normalize(pwd)}");
         await RunAsync(folder, ct, "fetch", "origin", "main");
         var fromMain = (await RunAsync(folder, ct, "rev-parse", "--verify", "-q", "origin/main")).ExitCode == 0;
         var branch = BranchFor(issue);
@@ -46,6 +46,7 @@ public static class GitWorktree
     /// </summary>
     public static async Task RemoveAsync(string folder, string path, int issue, bool deleteBranch, CancellationToken ct)
     {
+        path = RepoPaths.Normalize(path);
         var removed = await RunAsync(folder, ct, "worktree", "remove", "--force", path);
         if (removed.ExitCode != 0 && Directory.Exists(path))
         {

@@ -27,6 +27,33 @@ public class ManagedAgentsTests
     }
 
     [Fact]
+    public void A_windows_source_folder_becomes_the_mac_code_folder()
+    {
+        var home = Directory.CreateTempSubdirectory("orc-home-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(home, "Code"));
+            Assert.Equal(Path.Combine(home, "Code", "hardkoded", "e2e-dotnet"),
+                RepoPaths.Normalize(@"C:\Source\hardkoded\e2e-dotnet", home));
+            Assert.Equal("/Users/me/Code/hardkoded/e2e-dotnet",
+                RepoPaths.Normalize("/Users/me/Code/hardkoded/e2e-dotnet", home));
+        }
+        finally { Directory.Delete(home, recursive: true); }
+    }
+
+    [Fact]
+    public void A_windows_source_folder_stays_when_no_code_folder_exists_here()
+    {
+        var home = Directory.CreateTempSubdirectory("orc-home-").FullName;
+        try
+        {
+            var normalized = RepoPaths.Normalize(@"C:\Source\hardkoded\e2e-dotnet", home);
+            Assert.Equal("C:/Source/hardkoded/e2e-dotnet", normalized.Replace('\\', '/'));
+        }
+        finally { Directory.Delete(home, recursive: true); }
+    }
+
+    [Fact]
     public void Worktree_paths_and_branches_are_named_by_repo_and_issue()
     {
         Assert.Equal("/wts/a-12", GitWorktree.PathFor("/wts", "o/a", 12));

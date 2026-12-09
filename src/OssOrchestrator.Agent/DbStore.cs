@@ -260,17 +260,26 @@ public sealed class DbStore(Container config, Container commands, Container stat
 
     public async Task<ConfigDoc> LoadConfigAsync(string panelReposPath)
     {
+        ConfigDoc loaded;
         try
         {
-            return (await config.ReadItemAsync<ConfigDoc>("config", new PartitionKey("config"))).Resource;
+            loaded = (await config.ReadItemAsync<ConfigDoc>("config", new PartitionKey("config"))).Resource;
         }
         catch (CosmosException e) when (e.StatusCode == HttpStatusCode.NotFound)
         {
             // First run: seed the database once from the panel's repos.json, then the database owns it.
-            var seeded = SeedFromPanel(panelReposPath);
-            await config.UpsertItemAsync(seeded, new PartitionKey(seeded.Id));
-            return seeded;
+            loaded = SeedFromPanel(panelReposPath);
+            await config.UpsertItemAsync(loaded, new PartitionKey(loaded.Id));
         }
+        // Folders seeded on another machine (Windows C:\Source\…) are rewritten to this machine's paths once.
+        var changed = false;
+        foreach (var repo in loaded.Repos)
+        {
+            var folder = RepoPaths.Normalize(repo.Folder);
+            if (folder != repo.Folder) { repo.Folder = folder; changed = true; }
+        }
+        if (changed) await SaveConfigAsync(loaded);
+        return loaded;
     }
 
     /// <summary>Saves the config without the local sessions a pass attached: those live in the local document.</summary>

@@ -103,19 +103,20 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     public async Task ResumeAsync(AgentProfileDoc profile, RepoDoc settings, string key, CloudDoc doc, CancellationToken ct)
     {
         if (IsLive(key)) return;
-        if (string.IsNullOrEmpty(doc.AcpSessionId) || string.IsNullOrEmpty(doc.Worktree) || !Directory.Exists(doc.Worktree))
+        var worktree = string.IsNullOrEmpty(doc.Worktree) ? null : RepoPaths.Normalize(doc.Worktree);
+        if (string.IsNullOrEmpty(doc.AcpSessionId) || string.IsNullOrEmpty(worktree) || !Directory.Exists(worktree))
         {
             Discard(key);
             await orc.ForgetAsync(key);
-            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {key} has no resumable fx session, forgot it (worktree kept{(doc.Worktree is null ? "" : $" at {doc.Worktree}")})");
+            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {key} has no resumable fx session, forgot it (worktree kept{(worktree is null ? "" : $" at {worktree}")})");
             return;
         }
         AcpClient? client = null;
         try
         {
-            client = StartClient(profile, key, doc.Worktree);
+            client = StartClient(profile, key, worktree!);
             await client.InitializeAsync(ct);
-            await client.ResumeSessionAsync(doc.AcpSessionId, doc.Worktree, ct);
+            await client.ResumeSessionAsync(doc.AcpSessionId, worktree!, ct);
             lock (_gate)
             {
                 _live[key] = client;
@@ -132,7 +133,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             if (client is not null) await client.DisposeAsync();
             Discard(key);
             await orc.ForgetAsync(key);
-            await log.WriteLineAsync($"{DateTime.Now:T} could not resume managed local agent {profile.Name} on {key}: {e.Message}. Forgot the session, kept its worktree at {doc.Worktree}");
+            await log.WriteLineAsync($"{DateTime.Now:T} could not resume managed local agent {profile.Name} on {key}: {e.Message}. Forgot the session, kept its worktree at {worktree}");
         }
     }
 
