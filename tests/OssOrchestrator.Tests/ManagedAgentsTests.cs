@@ -63,6 +63,13 @@ public class ManagedAgentsTests
         Assert.Equal(expected, ManagedAgents.ShouldNudgeIdle(busy, question, TimeSpan.FromMinutes(idleMinutes), nudges));
 
     [Fact]
+    public void Legacy_call_id_transcript_lines_are_stripped()
+    {
+        var transcript = "hello\n· call_01a25bfb99c8745ead97c2b7c5958207 completed\n· execute - shell: echo hi\n· call_0123abcdef failed\nworld";
+        Assert.Equal("hello\n· execute - shell: echo hi\nworld", ManagedAgents.StripLegacyToolLines(transcript));
+    }
+
+    [Fact]
     public void Worktree_paths_and_branches_are_named_by_repo_and_issue()
     {
         Assert.Equal("/wts/a-12", GitWorktree.PathFor("/wts", "o/a", 12));

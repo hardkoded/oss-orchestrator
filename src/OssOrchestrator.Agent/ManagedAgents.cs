@@ -195,9 +195,10 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             {
                 _live[key] = client;
                 _applied[key] = Clone(profile);
-                // The transcript before the restart is still in the session record: keep showing it.
+                // The transcript before the restart is still in the session record: keep showing it, minus the
+                // old call-id-only tool lines that no longer render usefully.
                 var buffer = new StringBuilder();
-                if (!string.IsNullOrEmpty(doc.Transcript)) buffer.Append(doc.Transcript);
+                if (!string.IsNullOrEmpty(doc.Transcript)) buffer.Append(StripLegacyToolLines(doc.Transcript));
                 _transcripts[key] = buffer;
             }
             // The turn that was running when the old process died does not restart by itself, so say what happened.
@@ -362,6 +363,21 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             update => AppendUpdate(key, update),
             error => { _ = log.WriteLineAsync($"{DateTime.Now:T} managed {key}: {error}"); orc.Changed(); },
             () => { TouchActivity(key); orc.Changed(); });
+
+    /// <summary>Drops transcript lines from before the type-name-command format: "· call_&lt;hex&gt; (completed|failed)?" lines.</summary>
+    public static string StripLegacyToolLines(string transcript)
+    {
+        var kept = transcript.Split('\n').Where(line =>
+        {
+            var trimmed = line.Trim();
+            if (!trimmed.StartsWith("· call_", StringComparison.Ordinal)) return true;
+            var rest = trimmed["· call_".Length..];
+            var token = rest.Split(' ')[0];
+            var tail = rest[token.Length..].Trim();
+            return !(token.Length >= 8 && token.All(char.IsAsciiHexDigit) && tail is "" or "completed" or "failed");
+        });
+        return string.Join('\n', kept);
+    }
 
     private void AppendUpdate(string key, JsonElement parameters)
     {
