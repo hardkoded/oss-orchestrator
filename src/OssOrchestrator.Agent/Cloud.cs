@@ -50,6 +50,11 @@ public static class CloudSessions
         return new CloudDoc { Id = id, Url = url, CreatedAt = DateTimeOffset.UtcNow };
     }
 
+    /// <summary>The message that tells a cloud worker to stop, when its issue is released from the dashboard.</summary>
+    public static string StopMessage(string repo, int issue) =>
+        $"Stop working on issue #{issue} of {repo} now: the user released it from the orchestrator, so the user will manage it from here. "
+        + "Do not make further changes or pushes, and leave any existing PR as it is. Confirm that you have stopped.";
+
     /// <summary>
     /// Sends a message to a running cloud session (claude -p --cloud). The CLI takes the cse_ form of the id,
     /// which shares its suffix with the session_ id the dashboard stores. The sessions belong to the personal account,

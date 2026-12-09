@@ -40,6 +40,10 @@ After each pass the agent records the totals of all repos in `state`: open issue
 
 An issue with the `top-priority` label starts before every other issue, across all repos. With more than one, the one marked first starts first. It takes the next free work slot: work slots and max sessions still apply. Paused repos and repos with "Take new issues" off start nothing, and a parked, ignored or assigned issue still does not start. Add or remove the label on GitHub, or use the buttons in the dashboard's Backlog tab, which change the same label.
 
+## Releasing an issue
+
+The Release button in a session's details hands an in-progress issue to you. A cloud session is sent a stop message first (it is not touched again, and an existing PR is left as it is); a local session cannot be sent to, so the orchestrator simply stops tracking it and you manage it in its terminal. Either way the issue gets the `blocked` label, so nothing takes it again until you return it to the queue from the Backlog tab. Parking an issue does none of this to the session itself: the worker keeps running, untracked.
+
 ## Waiting on another issue or PR
 
 A worker that cannot go on until other issues or PRs of the same repo are done posts one comment with a marker `<!-- orc:blocked-by #123 -->` for each one, then adds the `waiting-on` label. Only the newest such comment counts. Only comments by the worker's own login count. If the worker posts the comment but misses the label, the agent adds `waiting-on` and removes `needs-answer`. This happens only when the comment is newer than the start of the session, the last question and the end of the last wait. While the label is on, the dashboard lists the session under the session of its first open blocker (or under "Waiting on others" when that blocker has no session) and names its other open blockers, and it does not hold a work slot or count toward max sessions. When every blocker is merged, completed or closed, the agent tells the worker to continue and removes the label.

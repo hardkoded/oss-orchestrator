@@ -64,9 +64,12 @@ public static class IssueLabels
     public static Task RemoveWaitingOnAsync(string folder, int issue, CancellationToken ct) =>
         EditAsync(folder, issue, "--remove-label", WaitingOn, ct);
 
-    /// <summary>Adds the blocked label, set by a dashboard Block, so the orchestrator never takes the issue again.</summary>
-    public static Task MarkBlockedAsync(string folder, int issue, CancellationToken ct) =>
-        EditAsync(folder, issue, "--add-label", Blocked, ct);
+    /// <summary>Adds the blocked label, set by a dashboard Park or Release, so the orchestrator never takes the issue again. A repo may not have the label yet.</summary>
+    public static async Task MarkBlockedAsync(string folder, int issue, CancellationToken ct)
+    {
+        await RunAsync(folder, ct, "label", "create", Blocked);   // fails when the label is already there
+        await EditAsync(folder, issue, "--add-label", Blocked, ct);
+    }
 
     /// <summary>Removes the blocked label, set by a dashboard Unblock, so the issue can be taken again.</summary>
     public static Task RemoveBlockedAsync(string folder, int issue, CancellationToken ct) =>

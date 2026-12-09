@@ -78,6 +78,7 @@ while (true)
             {
                 "unblock" => await UnblockAsync(config, cmd, dryRun, log),
                 "block_session" => await BlockSessionAsync(config, cmd, dryRun, orc, log),
+                "release" => await ReleaseAsync(config, cmd, dryRun, orc, log),
                 "prioritize" or "unprioritize" => await PrioritizeAsync(config, cmd, dryRun, log),
                 _ => Applier.Apply(config, cmd),
             };
@@ -132,10 +133,13 @@ while (true)
             var listed = repoIssues.Select(i => i.Number).ToHashSet();
             var done = finished.GetValueOrDefault(repo.Repo);
             // Recovery: an in-progress issue with an open PR but no tracked session gets its session back from the PR
-            // description, where the worker's own link to its session is.
+            // description, where the worker's own link to its session is. A parked or released issue (blocked label)
+            // never gets its session back this way.
+            var parked = repoIssues.Where(i => i.Blocked).Select(i => i.Number).ToHashSet();
             foreach (var pr in prs.GetValueOrDefault(repo.Repo) ?? [])
             {
                 if (pr.Issue is not int n || repo.Cloud.ContainsKey(n.ToString()) || !listed.Contains(n) || (done?.ContainsKey(n) ?? false)) continue;
+                if (parked.Contains(n)) continue;
                 if (!(inProgress.GetValueOrDefault(repo.Repo)?.Contains(n) ?? false)) continue;
                 if (GitHub.SessionFromPrBody(pr.Body) is not string id) continue;
                 repo.Cloud[n.ToString()] = new CloudDoc { Id = id, Url = $"https://claude.ai/code/{id}", CreatedAt = DateTimeOffset.UtcNow };
@@ -624,6 +628,69 @@ static async Task<string> BlockSessionAsync(ConfigDoc config, CommandDoc cmd, bo
     try { await IssueLabels.RemoveInProgressAsync(repo.Folder, n, CancellationToken.None); }
     catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not clear in-progress on {repo.Repo}#{n}: {e.Message}"); }
     return $"blocked {repo.Repo} #{n} and stopped tracking its session";
+}
+
+// Releases an issue from its session, for the user to manage. Like parking, the blocked label is set first so the
+// orchestrator never takes the issue again until it is returned to the queue. Then a cloud session is told to stop,
+// while a local agent cannot be sent to, so its session is simply dropped and the user manages it in that terminal.
+static async Task<string> ReleaseAsync(ConfigDoc config, CommandDoc cmd, bool dryRun, OrcContext orc, TextWriter log)
+{
+    var repo = config.Repos.FirstOrDefault(r => r.Repo == cmd.Repo);
+    if (repo is null) return $"unknown repo {cmd.Repo}";
+    if (cmd.Issue is not int n) return "missing issue number";
+    var tracked = repo.Cloud.GetValueOrDefault(n.ToString());
+    var change = tracked is { Local: true }
+        ? $"release {repo.Repo} #{n} and stop tracking its local session"
+        : $"tell the cloud session of {repo.Repo} #{n} to stop and release it";
+    if (dryRun) return $"dry run: would {change}";
+    // The blocked label is set first, as when parking: if that fails, the session keeps running and stays tracked.
+    // A stop message that fails afterwards leaves the issue blocked but the session tracked, so Release can be pressed again.
+    try
+    {
+        await IssueLabels.MarkBlockedAsync(repo.Folder, n, CancellationToken.None);
+    }
+    catch (Exception e)
+    {
+        await log.WriteLineAsync($"{DateTime.Now:T} could not park {repo.Repo}#{n} on release: {e.Message}");
+        return $"could not release {repo.Repo} #{n}: {e.Message}";
+    }
+    var gone = false;
+    if (tracked is { Local: false } && tracked.Id.Length > 0)
+    {
+        try
+        {
+            if (!await CloudSessions.SendAsync(tracked.Id, CloudSessions.StopMessage(repo.Repo, n), CancellationToken.None))
+                return $"could not release {repo.Repo} #{n}: the stop message was not sent";
+            await log.WriteLineAsync($"{DateTime.Now:T} told the cloud session of {repo.Repo}#{n} to stop");
+        }
+        catch (CloudSessionGoneException ex)
+        {
+            // Already gone, so the stop is done: the release goes on without it.
+            gone = true;
+            await LogSessionGoneAsync(log, $"{repo.Repo}#{n}", tracked.Id, ex);
+        }
+        catch (Exception e)
+        {
+            await log.WriteLineAsync($"{DateTime.Now:T} could not release {repo.Repo}#{n}: {e.Message}");
+            return $"could not release {repo.Repo} #{n}: {e.Message}";
+        }
+    }
+    // A local session gets no stop message: the user manages it in its terminal from here.
+    if (repo.Cloud.Remove(n.ToString(), out var released) && released.Local) await orc.ForgetAsync(LocalDoc.Key(repo.Repo, n));
+    // The issue is released, so none of the session's labels stay on it.
+    foreach (var clear in new Func<Task>[]
+    {
+        () => IssueLabels.RemoveInProgressAsync(repo.Folder, n, CancellationToken.None),
+        () => IssueLabels.RemoveNeedsAnswerAsync(repo.Folder, n, CancellationToken.None),
+        () => IssueLabels.RemoveWaitingOnAsync(repo.Folder, n, CancellationToken.None),
+    })
+    {
+        try { await clear(); }
+        catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not clear a label on {repo.Repo}#{n} on release: {e.Message}"); }
+    }
+    var stopped = gone ? " (its cloud session was already gone)" : "";
+    var how = tracked is null ? "no session was tracked" : tracked.Local ? "its local session is left for the user to manage" : "told its cloud session to stop";
+    return $"released {repo.Repo} #{n}: {how}{stopped} and stopped tracking it";
 }
 
 // Adds or removes the top-priority label on GitHub, the only record of the priority.

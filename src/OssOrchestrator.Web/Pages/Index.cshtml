@@ -373,7 +373,7 @@
                         if (i.Assigned) { tags.Add(("assigned", "Assigned")); }
                         if (ignored) { tags.Add(("ignored", "Ignored")); }
                         var free = tags.Count == 0;
-                        var waits = Model.IsPending(repo, i.Number, "ignore", "restore", "unblock", "block_session", "prioritize", "unprioritize");
+                        var waits = Model.IsPending(repo, i.Number, "ignore", "restore", "unblock", "block_session", "prioritize", "unprioritize", "release");
                         <li class="row issue" data-repo="@repo" data-state="@(free ? "free" : string.Join(' ', tags.Select(t => t.Key)))">
                             <a class="pick" href="@IssueUrl(repo, i.Number)" target="_blank" rel="noopener">
                                 <span class="meta">@Short(repo) #@i.Number</span>
@@ -485,6 +485,7 @@
                 var s = n.Session;
                 var (url, text) = Primary(n);
                 var parkWaits = Model.IsPending(s.Repo, s.Issue, "block_session");
+                var releaseWaits = Model.IsPending(s.Repo, s.Issue, "release");
                 <article class="card" data-key="@Key(s)" hidden>
                     <span class="chip"><i class="sw @Color(n.Group)"></i>@Name(n.Group)</span>
                     <h2>@s.Title</h2>
@@ -553,6 +554,10 @@
                         @if (s.CloudSessionUrl is not null && url != s.CloudSessionUrl) { <a class="button" href="@s.CloudSessionUrl" target="_blank" rel="noopener">Open session ↗</a> }
                         <a class="button" href="@IssueUrl(s.Repo, s.Issue)" target="_blank" rel="noopener">Open issue ↗</a>
                         @if (s.PrUrl is not null && url != s.PrUrl) { <a class="button" href="@s.PrUrl" target="_blank" rel="noopener">Open PR ↗</a> }
+                        <button class="quiet release" form="act" name="cmd" value="release|@s.Repo|@s.Issue" disabled="@releaseWaits"
+                                data-confirm="Release #@s.Issue? @(s.Local ? "The orchestrator stops tracking the local session" : "Its cloud session is told to stop and the orchestrator stops tracking it"), and adds the blocked label so the issue stays parked until you return it to the queue. @(s.Local ? "You manage the local session from here." : "You manage the issue from here.")">
+                            @(releaseWaits ? "Waiting for the agent" : "Release issue")
+                        </button>
                         <button class="quiet park" form="act" name="cmd" value="block_session|@s.Repo|@s.Issue" disabled="@parkWaits"
                                 data-confirm="Park #@s.Issue? The orchestrator stops tracking it and adds the blocked label. The @(s.Local ? "local" : "cloud") session keeps running.">
                             @(parkWaits ? "Waiting for the agent" : "Park issue")

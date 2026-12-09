@@ -1,5 +1,6 @@
 using System.Text.Json;
 using OssOrchestrator.Web;
+using CloudSessions = OssOrchestrator.Agent.CloudSessions;
 using OssOrchestrator.Web.Data;
 
 namespace OssOrchestrator.Tests;
@@ -35,6 +36,7 @@ public class ButtonTests
     [Theory]
     [InlineData("prioritize", "Make a #7 top priority")]
     [InlineData("unprioritize", "Remove top priority from a #7")]
+    [InlineData("release", "Release a #7")]
     public void The_priority_buttons_queue_their_command(string type, string text)
     {
         var command = Assert.Single(CommandFactory.FromButton($"{type}|o/a|7", null, "me").Commands);
@@ -55,6 +57,15 @@ public class ButtonTests
 
         Assert.Empty(commands);
         Assert.NotNull(error);
+    }
+
+    [Fact]
+    public void The_release_stop_message_tells_the_cloud_worker_to_stop()
+    {
+        var message = CloudSessions.StopMessage("o/a", 7);
+
+        Assert.Contains("Stop working on issue #7 of o/a now", message);
+        Assert.Contains("Do not make further changes or pushes", message);
     }
 
     [Fact]
