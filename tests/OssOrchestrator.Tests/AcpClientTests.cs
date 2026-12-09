@@ -22,8 +22,11 @@ public class AcpClientTests
     {
         Assert.Equal("Hello", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello"}}""")));
         Assert.Equal("\n> hi\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}""")));
-        Assert.Equal("· Run tests\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"tool_call","title":"Run tests","kind":"execute","status":"pending"}""")));
-        Assert.Equal("· Run tests failed\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"tool_call_update","title":"Run tests","status":"failed"}""")));
+        Assert.Equal("· execute - Run tests\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"tool_call","title":"Run tests","kind":"execute","status":"pending"}""")));
+        Assert.Equal("· execute - shell (failed)\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"tool_call_update","name":"shell","kind":"execute","status":"failed"}""")));
+        // As fx sends it: kind is the type, name is the tool, the command rides in rawInput. No call id, no transient title.
+        Assert.Equal("· execute - shell: echo hi\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"tool_call","toolCallId":"call_x","name":"shell","title":"Running","kind":"execute","status":"pending","rawInput":{"action":"run","command":"echo hi"}}""")));
+        Assert.Equal("· execute - shell: ls -la\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"tool_call","toolCallId":"call_y","name":"shell","kind":"execute","rawInput":{"arguments_json":"{\"command\":\"ls -la\"}"}}""")));
         Assert.Null(ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"pondering"}}""")));
         Assert.Null(ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"usage_update","size":42}""")));
     }

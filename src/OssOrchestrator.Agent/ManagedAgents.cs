@@ -20,6 +20,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     private readonly Dictionary<string, DateTimeOffset> _lastActivity = [];
     /// <summary>How often each session was nudged since it last talked. Reset by any activity.</summary>
     private readonly Dictionary<string, int> _idleNudges = [];
+    /// <summary>"session》call id" → the type, name and command of a tool call, so its completion update can reuse them.</summary>
+    private readonly Dictionary<string, (string Type, string Name, string? Command)> _toolSummaries = [];
     private readonly object _gate = new();
 
     /// <summary>Where the fx executable is. ORC_FX_PATH overrides the fx on the PATH.</summary>
@@ -227,7 +229,15 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     /// <summary>Drops a session's remembered transcript and applied profile. Nothing is kept once a session is over.</summary>
     public void Discard(string key)
     {
-        lock (_gate) { _transcripts.Remove(key); _applied.Remove(key); _lastActivity.Remove(key); _idleNudges.Remove(key); }
+        lock (_gate)
+        {
+            _transcripts.Remove(key);
+            _applied.Remove(key);
+            _lastActivity.Remove(key);
+            _idleNudges.Remove(key);
+            foreach (var id in _toolSummaries.Keys.Where(k => k.StartsWith($"{key}»", StringComparison.Ordinal)).ToList())
+                _toolSummaries.Remove(id);
+        }
     }
 
     private static AgentProfileDoc Clone(AgentProfileDoc p) => new()
@@ -356,7 +366,25 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     private void AppendUpdate(string key, JsonElement parameters)
     {
         if (!parameters.TryGetProperty("update", out var update)) return;
-        if (DescribeUpdate(update) is not { } text) return;
+        var kind = update.TryGetProperty("sessionUpdate", out var k) ? k.GetString() : null;
+        var callId = update.TryGetProperty("toolCallId", out var c) ? c.GetString() : null;
+        string? text;
+        if (kind == "tool_call" && callId is not null)
+        {
+            var parts = ToolParts(update);
+            lock (_gate) _toolSummaries[$"{key}»{callId}"] = parts;
+            text = ToolLine(parts, null);
+        }
+        else if (kind == "tool_call_update" && callId is not null
+            && update.TryGetProperty("status", out var s) && s.GetString() is "failed" or "completed")
+        {
+            bool found;
+            (string Type, string Name, string? Command) parts;
+            lock (_gate) found = _toolSummaries.TryGetValue($"{key}»{callId}", out parts);
+            text = found ? ToolLine(parts, s.GetString()) : DescribeUpdate(update);
+        }
+        else text = DescribeUpdate(update);
+        if (text is null) return;
         lock (_gate)
         {
             if (!_transcripts.TryGetValue(key, out var buffer)) buffer = _transcripts[key] = new StringBuilder();
@@ -385,10 +413,56 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         {
             "agent_message_chunk" => Text(),
             "user_message_chunk" => Text() is { } text ? $"\n> {text}\n" : null,
-            "tool_call" => $"· {Field("title") ?? Field("toolCallId") ?? "tool call"}\n",
-            "tool_call_update" when Field("status") is "failed" or "completed" =>
-                $"· {Field("title") ?? Field("toolCallId") ?? "tool call"} {Field("status")}\n",
+            "tool_call" => ToolLine(ToolParts(update), null),
+            "tool_call_update" when Field("status") is "failed" or "completed" => ToolLine(ToolParts(update), Field("status")),
             _ => null,
         };
+    }
+
+    /// <summary>The type, tool name and command of a tool update as the transcript shows them: "execute - shell: gh …". The call id and the transient title are left out.</summary>
+    private static (string Type, string Name, string? Command) ToolParts(JsonElement update)
+    {
+        string? Field(string name) => update.TryGetProperty(name, out var f) && f.ValueKind == JsonValueKind.String ? f.GetString() : null;
+        var type = Field("kind") ?? Field("type") ?? "tool";
+        var name = Field("name") ?? Field("tool_name") ?? Field("title") ?? "tool call";
+        return (type, name, CommandOf(update));
+    }
+
+    private static string ToolLine((string Type, string Name, string? Command) parts, string? status)
+    {
+        var line = parts.Command is null ? $"{parts.Type} - {parts.Name}" : $"{parts.Type} - {parts.Name}: {parts.Command}";
+        return status is null ? $"· {line}\n" : $"· {line} ({status})\n";
+    }
+
+    /// <summary>The command an update carries: rawInput.command, a command inside an arguments_json string, or a command_result.</summary>
+    private static string? CommandOf(JsonElement update)
+    {
+        string? From(JsonElement holder)
+        {
+            if (holder.ValueKind != JsonValueKind.Object) return null;
+            if (holder.TryGetProperty("command", out var c) && c.ValueKind == JsonValueKind.String) return Shorten(c.GetString());
+            if (holder.TryGetProperty("arguments_json", out var a) && a.ValueKind == JsonValueKind.String)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(a.GetString() ?? "");
+                    return From(doc.RootElement);
+                }
+                catch (JsonException) { return null; }
+            }
+            return null;
+        }
+
+        if (update.TryGetProperty("rawInput", out var raw) && From(raw) is { } command) return command;
+        if (From(update) is { } direct) return direct;
+        if (update.TryGetProperty("command_result", out var result) && From(result) is { } ran) return ran;
+        return null;
+    }
+
+    private static string? Shorten(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var oneLine = string.Join(' ', text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).Trim();
+        return oneLine.Length > 160 ? oneLine[..160] + "…" : oneLine;
     }
 }
