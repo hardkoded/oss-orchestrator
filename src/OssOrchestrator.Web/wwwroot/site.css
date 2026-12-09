@@ -32,7 +32,18 @@ ul, ol { list-style:none; margin:0; padding:0; }
 .layout { display:grid; grid-template-columns:minmax(0,1fr) 320px; align-items:start; max-width:1440px; margin:0 auto; }
 main { min-width:0; }
 .pane { display:none; }
-body[data-view=sessions] [data-pane=sessions], body[data-view=backlog] [data-pane=backlog], body[data-view=activity] [data-pane=activity], body[data-view=history] [data-pane=history] { display:block; }
+body[data-view=sessions] [data-pane=sessions], body[data-view=backlog] [data-pane=backlog], body[data-view=activity] [data-pane=activity], body[data-view=history] [data-pane=history], body[data-view=agents] [data-pane=agents] { display:block; }
+.agentform { display:grid; gap:8px; padding:14px; background:var(--surface); border-bottom:1px solid var(--line); }
+.agentform h3 { margin:0; font-size:13px; }
+.agentform label { display:grid; gap:2px; font-size:12px; color:var(--muted); }
+.agentform label.check { display:flex; align-items:center; gap:8px; color:var(--ink); font-size:13px; }
+.agentform input[type=checkbox] { min-height:0; width:16px; height:16px; }
+.agentcard { background:var(--surface); border-bottom:1px solid var(--line); padding:14px; }
+.agentcard h3 { margin:0 0 4px; font-size:14px; }
+.agentcard .agentform { padding:0; border-bottom:0; }
+.messageform { display:flex; gap:8px; margin-top:12px; }
+.messageform input { flex:1; min-width:0; }
+.transcript { white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow:auto; font-size:12px; background:var(--plane); border:1px solid var(--line); border-radius:8px; padding:8px; margin:8px 0; }
 .repos { display:none; padding:4px 16px; background:var(--surface); }
 body[data-view=repos] .repos { display:block; grid-column:1 / -1; }
 body:not([data-view=sessions]) .detail { display:none; }

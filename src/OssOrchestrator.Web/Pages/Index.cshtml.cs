@@ -14,6 +14,9 @@ public sealed class IndexModel(OrcDb db, IMemoryCache cache) : PageModel
     public SessionBoard Board { get; private set; } = SessionGroups.Build([], []);
     public List<HistoryPoint> History { get; private set; } = [];
     public string? HistoryError { get; private set; }
+    /// <summary>The local agents the orchestrator runs itself (Agents tab), with what they are working on.</summary>
+    public List<AgentProfileDoc> Profiles { get; private set; } = [];
+    public string? ProfilesError { get; private set; }
     public string? Error { get; private set; }
     public string? Message { get; private set; }
 
@@ -55,6 +58,9 @@ public sealed class IndexModel(OrcDb db, IMemoryCache cache) : PageModel
         {
             HistoryError = $"Could not read the history: {e.Message}";
         }
+        // Apart from the rest too, so a profiles failure leaves the dashboard working.
+        try { Profiles = await db.AgentProfilesAsync(); }
+        catch (Exception e) { ProfilesError = $"Could not read the local agents: {e.Message}"; }
     }
 
     public async Task<IActionResult> OnPostCommandAsync(string? cmd)
@@ -71,5 +77,66 @@ public sealed class IndexModel(OrcDb db, IMemoryCache cache) : PageModel
             TempData["Message"] = $"Could not send the command: {e.Message}";
         }
         return RedirectToPage();
+    }
+
+    /// <summary>Sends one free-text message to a session. The agent delivers it (cloud directly, managed over ACP, other local sessions by queue).</summary>
+    public async Task<IActionResult> OnPostMessageAsync(string? repo, int? issue, string? text)
+    {
+        try
+        {
+            var (command, error) = CommandFactory.Build("message", repo, issue, text, User.Identity?.Name);
+            if (command is null) TempData["Message"] = error;
+            else
+            {
+                await db.QueueAsync(command);
+                TempData["Message"] = $"Sent: {Activity.Describe(command)}.";
+            }
+        }
+        catch (Exception e)
+        {
+            TempData["Message"] = $"Could not send the message: {e.Message}";
+        }
+        return RedirectToPage();
+    }
+
+    /// <summary>Creates, edits or deletes one local agent profile. Profiles live in the database; the agent reads them each pass.</summary>
+    public async Task<IActionResult> OnPostAgentAsync(string? id, string? name, string? pwd, string? model, string? provider,
+        string? effort, string? permission, string? repo, bool? enabled, string? delete)
+    {
+        try
+        {
+            if (delete == "1")
+            {
+                if (!string.IsNullOrEmpty(id)) await db.DeleteAgentProfileAsync(id);
+                TempData["Message"] = "Deleted the local agent. A session it started keeps its worktree and ends on its own.";
+                return RedirectToPage();
+            }
+            var profile = new AgentProfileDoc
+            {
+                Id = string.IsNullOrEmpty(id) ? $"agent-{Guid.NewGuid():N}" : id,
+                Name = name ?? "",
+                Pwd = pwd ?? "",
+                Model = model,
+                Provider = provider,
+                Effort = effort,
+                PermissionMode = permission ?? "",
+                Repo = repo ?? "",
+                Enabled = enabled ?? false,
+            };
+            TempData["Message"] = AgentProfileDoc.Validate(profile) is { } error
+                ? error
+                : await SaveAsync(profile);
+        }
+        catch (Exception e)
+        {
+            TempData["Message"] = $"Could not save the local agent: {e.Message}";
+        }
+        return RedirectToPage();
+
+        async Task<string> SaveAsync(AgentProfileDoc saved)
+        {
+            await db.PutAgentProfileAsync(saved);
+            return $"{(saved.Enabled ? "Saved" : "Saved (off)")}: {saved.Name} claims {saved.Repo} in worktrees under {saved.Pwd}.";
+        }
     }
 }

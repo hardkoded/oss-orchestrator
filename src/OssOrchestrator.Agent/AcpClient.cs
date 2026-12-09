@@ -1,0 +1,356 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace OssOrchestrator.Agent;
+
+/// <summary>An error answer from the ACP agent, with its JSON-RPC code.</summary>
+public sealed class AcpException(string message, int code = 0) : Exception(message)
+{
+    public int Code { get; } = code;
+}
+
+/// <summary>
+/// A minimal Agent Client Protocol client over stdio (newline-delimited JSON-RPC), as fx speaks it
+/// (see https://fx.sh/docs/using-fx/acp). One connection runs one session and one prompt at a time:
+/// a message sent while a turn runs goes as a steering prompt when the agent supports it, else it
+/// waits for the turn to end. Notifications arrive through the callback given at construction.
+/// </summary>
+public sealed class AcpClient : IAsyncDisposable
+{
+    private readonly StreamReader _reader;
+    private readonly StreamWriter _writer;
+    private readonly Action<JsonElement>? _onUpdate;
+    private readonly Action<string>? _onError;
+    private readonly Action? _onTurnEnd;
+    private readonly Process? _process;
+    private readonly object _writeLock = new();
+    private readonly Dictionary<long, TaskCompletionSource<JsonElement>> _pending = [];
+    private readonly List<string> _queue = [];
+    private long _nextId;
+    private Task? _active;
+    private Task? _pump;
+    private bool _closed;
+
+    public string? SessionId { get; private set; }
+    public bool SupportsSteering { get; private set; }
+
+    public AcpClient(StreamReader reader, StreamWriter writer, Action<JsonElement>? onUpdate = null,
+        Action<string>? onError = null, Action? onTurnEnd = null, Process? process = null)
+    {
+        _reader = reader;
+        _writer = writer;
+        _onUpdate = onUpdate;
+        _onError = onError;
+        _onTurnEnd = onTurnEnd;
+        _process = process;
+        _ = Task.Run(ReadLoopAsync);
+    }
+
+    /// <summary>Starts an ACP agent process (fx acp) with its working directory in the session's worktree.</summary>
+    public static AcpClient Start(string command, IReadOnlyList<string> args, string cwd, Action<JsonElement>? onUpdate,
+        Action<string>? onError, Action? onTurnEnd)
+    {
+        var psi = new ProcessStartInfo(command)
+        {
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = cwd,
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        var process = Process.Start(psi) ?? throw new InvalidOperationException($"{command} did not start");
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                string? line;
+                while ((line = await process.StandardError.ReadLineAsync()) is not null)
+                    if (line.Trim().Length > 0) onError?.Invoke($"fx: {line.Trim()}");
+            }
+            catch (Exception) { /* the process ended */ }
+        });
+        return new AcpClient(process.StandardOutput, process.StandardInput, onUpdate, onError, onTurnEnd, process);
+    }
+
+    /// <summary>The launch arguments for an fx ACP process from a profile. Pure.</summary>
+    public static IReadOnlyList<string> ArgsFor(string? model, string? provider, string? effort, string? permissionMode)
+    {
+        var args = new List<string> { "acp" };
+        if (!string.IsNullOrWhiteSpace(model)) args.AddRange(["--model", model.Trim()]);
+        if (!string.IsNullOrWhiteSpace(provider)) args.AddRange(["--provider", provider.Trim()]);
+        if (!string.IsNullOrWhiteSpace(effort)) args.AddRange(["--effort", effort.Trim()]);
+        var mode = permissionMode?.Trim();
+        args.AddRange(["--permission-mode", mode is "ask" or "auto" or "full-access" ? mode : "full-access"]);
+        return args;
+    }
+
+    public async Task InitializeAsync(CancellationToken ct)
+    {
+        var result = await RequestAsync("initialize", new JsonObject
+        {
+            ["protocolVersion"] = 1,
+            ["clientCapabilities"] = new JsonObject
+            {
+                ["fs"] = new JsonObject { ["readTextFile"] = false, ["writeTextFile"] = false },
+                ["terminal"] = false,
+            },
+        }, TimeSpan.FromSeconds(60), ct);
+        if (result.TryGetProperty("agentCapabilities", out var caps)
+            && caps.TryGetProperty("_meta", out var meta)
+            && meta.TryGetProperty("fx", out var fx)
+            && fx.TryGetProperty("steering", out var steering))
+            SupportsSteering = steering.ValueKind == JsonValueKind.True;
+    }
+
+    /// <summary>Creates the session in <paramref name="cwd"/>. With an MCP url the orc tools are offered to the agent; a rejected url falls back to none.</summary>
+    public async Task<string> NewSessionAsync(string cwd, string? mcpUrl, CancellationToken ct)
+    {
+        var servers = new JsonArray();
+        if (!string.IsNullOrWhiteSpace(mcpUrl))
+            // fx requires the headers list to be present, even empty.
+            servers.Add(new JsonObject { ["type"] = "http", ["name"] = "orc", ["url"] = mcpUrl, ["headers"] = new JsonArray() });
+        try
+        {
+            return await CreateAsync(new JsonObject { ["cwd"] = cwd, ["mcpServers"] = servers }, ct);
+        }
+        catch (AcpException) when (servers.Count > 0)
+        {
+            return await CreateAsync(new JsonObject { ["cwd"] = cwd }, ct);
+        }
+    }
+
+    private async Task<string> CreateAsync(JsonObject parameters, CancellationToken ct)
+    {
+        var result = await RequestAsync("session/new", parameters, TimeSpan.FromSeconds(120), ct);
+        SessionId = result.GetProperty("sessionId").GetString() ?? throw new InvalidOperationException("session/new returned no session id");
+        return SessionId;
+    }
+
+    /// <summary>Reconnects to a saved session, for example after the orchestrator restarted.</summary>
+    public async Task<string> ResumeSessionAsync(string sessionId, string cwd, CancellationToken ct)
+    {
+        await RequestAsync("session/resume", new JsonObject { ["sessionId"] = sessionId, ["cwd"] = cwd }, TimeSpan.FromSeconds(120), ct);
+        SessionId = sessionId;
+        return sessionId;
+    }
+
+    /// <summary>Queues a text prompt. It runs at once when idle, as steering while a turn runs when supported, else after the turn.</summary>
+    public void Send(string text)
+    {
+        lock (_queue) _queue.Add(text);
+        EnsurePump();
+    }
+
+    /// <summary>True while a prompt turn is running.</summary>
+    public bool Busy => _active is { IsCompleted: false };
+
+    /// <summary>Asks the agent to cancel the running prompt, if any.</summary>
+    public void Cancel()
+    {
+        if (SessionId is not null && !_closed)
+        {
+            try { Notify("session/cancel", new JsonObject { ["sessionId"] = SessionId }); }
+            catch (Exception) { /* the connection is going away anyway */ }
+        }
+    }
+
+    public async Task CloseAsync()
+    {
+        _closed = true;
+        if (SessionId is not null)
+        {
+            try { await RequestAsync("session/close", new JsonObject { ["sessionId"] = SessionId }, TimeSpan.FromSeconds(5), CancellationToken.None); }
+            catch (Exception) { /* closing is best effort: the process is stopped below anyway */ }
+        }
+        await DisposeAsync();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        lock (_pending) _closed = true;
+        try { _writer.Dispose(); } catch (Exception) { }
+        if (_process is not null)
+        {
+            try { if (!_process.HasExited) _process.Kill(entireProcessTree: true); }
+            catch (Exception) { /* already gone */ }
+            _process.Dispose();
+        }
+        await Task.CompletedTask;
+    }
+
+    private Task<JsonElement> PromptAsync(string text, bool steer, CancellationToken ct)
+    {
+        var parameters = new JsonObject
+        {
+            ["sessionId"] = SessionId,
+            ["prompt"] = new JsonArray { new JsonObject { ["type"] = "text", ["text"] = text } },
+        };
+        if (steer) parameters["_meta"] = new JsonObject { ["fx"] = new JsonObject { ["steer"] = true } };
+        return RequestAsync("session/prompt", parameters, null, ct);
+    }
+
+    private void EnsurePump()
+    {
+        lock (_queue)
+        {
+            if (_pump is null || _pump.IsCompleted) _pump = Task.Run(PumpAsync);
+        }
+    }
+
+    private async Task PumpAsync()
+    {
+        while (true)
+        {
+            string? text;
+            lock (_queue)
+            {
+                if (_queue.Count == 0) { _pump = null; return; }
+                text = _queue[0];
+                _queue.RemoveAt(0);
+            }
+            if (_closed || SessionId is null) return;
+            if (_active is { IsCompleted: false })
+            {
+                if (SupportsSteering)
+                {
+                    var steering = PromptAsync(text, steer: true, CancellationToken.None);
+                    _ = steering.ContinueWith(t =>
+                    {
+                        if (t.IsFaulted)
+                        {
+                            // The turn ended before the steering message was taken: send it as its own prompt.
+                            if (t.Exception?.InnerException is AcpException { Code: -32600 })
+                            {
+                                lock (_queue) _queue.Insert(0, text);
+                                EnsurePump();
+                            }
+                            else LogFault(text, t.Exception);
+                        }
+                        _onTurnEnd?.Invoke();
+                    }, TaskScheduler.Default);
+                    continue;
+                }
+                try { await _active; } catch (Exception) { /* logged by its tracking below */ }
+            }
+            _active = PromptAsync(text, steer: false, CancellationToken.None);
+            var active = _active;
+            _ = active.ContinueWith(t =>
+            {
+                if (t.IsFaulted) LogFault(text, t.Exception);
+                _onTurnEnd?.Invoke();
+            }, TaskScheduler.Default);
+        }
+    }
+
+    private void LogFault(string text, Exception? error)
+    {
+        var message = error?.InnerException?.Message ?? error?.Message ?? "unknown error";
+        var shown = text.Length > 80 ? text[..80] + "…" : text;
+        _onError?.Invoke($"prompt failed ({shown}): {message}");
+    }
+
+    private async Task<JsonElement> RequestAsync(string method, JsonObject parameters, TimeSpan? timeout, CancellationToken ct)
+    {
+        if (_closed) throw new InvalidOperationException("the ACP connection is closed");
+        var id = Interlocked.Increment(ref _nextId);
+        var waiting = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_pending) _pending[id] = waiting;
+        Write(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["method"] = method, ["params"] = parameters });
+        if (timeout is null) return await waiting.Task.WaitAsync(ct);
+        var finished = await Task.WhenAny(waiting.Task, Task.Delay(timeout.Value, ct));
+        if (finished != waiting.Task)
+        {
+            lock (_pending) _pending.Remove(id);
+            throw new TimeoutException($"{method} timed out after {timeout.Value.TotalSeconds:0}s");
+        }
+        return await waiting.Task;
+    }
+
+    private void Notify(string method, JsonObject parameters) =>
+        Write(new JsonObject { ["jsonrpc"] = "2.0", ["method"] = method, ["params"] = parameters });
+
+    private void Write(JsonObject message)
+    {
+        lock (_writeLock)
+        {
+            _writer.WriteLine(message.ToJsonString());
+            _writer.Flush();
+        }
+    }
+
+    private async Task ReadLoopAsync()
+    {
+        try
+        {
+            string? line;
+            while ((line = await _reader.ReadLineAsync()) is not null)
+            {
+                if (line.Trim().Length == 0) continue;
+                JsonElement root;
+                try { root = JsonDocument.Parse(line).RootElement.Clone(); }
+                catch (JsonException) { _onError?.Invoke($"unreadable ACP line: {line[..Math.Min(line.Length, 120)]}"); continue; }
+                var method = root.TryGetProperty("method", out var m) ? m.GetString() : null;
+                var id = root.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number ? i.GetInt64() : (long?)null;
+                var parameters = root.TryGetProperty("params", out var p) ? p : default;
+                if (method is null && id is { } answered)
+                {
+                    TaskCompletionSource<JsonElement>? waiting;
+                    lock (_pending) { _pending.TryGetValue(answered, out waiting); _pending.Remove(answered); }
+                    if (root.TryGetProperty("error", out var error))
+                        waiting?.TrySetException(new AcpException(
+                            error.TryGetProperty("message", out var text) ? text.GetString() ?? "agent error" : "agent error",
+                            error.TryGetProperty("code", out var code) ? code.GetInt32() : 0));
+                    else
+                        waiting?.TrySetResult(root.TryGetProperty("result", out var result) ? result : default);
+                }
+                else if (method == "session/update" && id is null)
+                {
+                    try { _onUpdate?.Invoke(parameters); }
+                    catch (Exception e) { _onError?.Invoke($"update callback failed: {e.Message}"); }
+                }
+                else if (method is not null && id is { } requestId)
+                {
+                    HandleRequest(method, requestId, parameters);
+                }
+            }
+        }
+        catch (Exception e)
+        {
+            if (!_closed) _onError?.Invoke($"ACP connection ended: {e.Message}");
+        }
+        finally
+        {
+            List<TaskCompletionSource<JsonElement>> stranded;
+            lock (_pending) { stranded = _pending.Values.ToList(); _pending.Clear(); }
+            foreach (var waiting in stranded) waiting.TrySetException(new IOException("the ACP connection ended"));
+        }
+    }
+
+    /// <summary>Answers requests the agent sends to the client. Permission asks get the first allow option; the rest is not supported.</summary>
+    private void HandleRequest(string method, long id, JsonElement parameters)
+    {
+        if (method == "session/request_permission")
+        {
+            string? allow = null;
+            if (parameters.TryGetProperty("options", out var options))
+                foreach (var option in options.EnumerateArray())
+                {
+                    var kind = option.TryGetProperty("kind", out var k) ? k.GetString() : null;
+                    var optionId = option.TryGetProperty("optionId", out var o) ? o.GetString() : null;
+                    if (allow is null && optionId is not null && kind?.StartsWith("allow", StringComparison.Ordinal) == true) allow = optionId;
+                }
+            JsonObject outcome = allow is null
+                ? new JsonObject { ["outcome"] = "cancelled" }
+                : new JsonObject { ["outcome"] = "selected", ["optionId"] = allow };
+            Write(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = new JsonObject { ["outcome"] = outcome } });
+            return;
+        }
+        Write(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id,
+            ["error"] = new JsonObject { ["code"] = -32601, ["message"] = $"unsupported client method {method}" },
+        });
+    }
+}

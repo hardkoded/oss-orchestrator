@@ -27,6 +27,7 @@ public static class Activity
             "block_session" => $"Park {issue}",
             "unblock" => $"Return {issue} to the queue",
             "release" => $"Release {issue}",
+            "message" => $"Message {issue}",
             "prioritize" => $"Make {issue} top priority",
             "unprioritize" => $"Remove top priority from {issue}",
             "refresh" => "Check now",

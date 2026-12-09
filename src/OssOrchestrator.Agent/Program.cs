@@ -47,6 +47,10 @@ catch (Exception e)
     mcpUrl = null;
 }
 
+// The local agents the orchestrator runs itself over ACP (see ManagedAgents). Started each pass for the enabled
+// profiles in the database; mcpUrl is null when the MCP server did not start, so their sessions get no orc tools then.
+var managed = new ManagedAgents(orc, mcpUrl, log);
+
 while (true)
 {
     try
@@ -77,8 +81,9 @@ while (true)
             var result = cmd.Type switch
             {
                 "unblock" => await UnblockAsync(config, cmd, dryRun, log),
-                "block_session" => await BlockSessionAsync(config, cmd, dryRun, orc, log),
-                "release" => await ReleaseAsync(config, cmd, dryRun, orc, log),
+                "block_session" => await BlockSessionAsync(config, cmd, dryRun, orc, managed, log),
+                "release" => await ReleaseAsync(config, cmd, dryRun, orc, managed, log),
+                "message" => await MessageAsync(config, cmd),
                 "prioritize" or "unprioritize" => await PrioritizeAsync(config, cmd, dryRun, log),
                 _ => Applier.Apply(config, cmd),
             };
@@ -88,6 +93,10 @@ while (true)
             cmd.Result = result;
             await db.MarkCommandAsync(cmd);
         }
+
+        // Local agents the orchestrator runs itself: start one per enabled profile that has no session, and
+        // resume the ones left without a live connection by an agent restart.
+        await LaunchManagedAsync(config);
 
         var issues = new Dictionary<string, IReadOnlyList<IssueInfo>>();
         var prs = new Dictionary<string, IReadOnlyList<PrInfo>>();
@@ -158,7 +167,7 @@ while (true)
                 if (!open || (done?.ContainsKey(number) ?? false))
                 {
                     repo.Cloud.Remove(issueKey);
-                    if (doc.Local) await orc.ForgetAsync(LocalDoc.Key(repo.Repo, number));
+                    if (doc.Local) await EndLocalSessionAsync(repo, number, doc, done?.ContainsKey(number) ?? false);
                     cloudChanged = true;
                     continue;
                 }
@@ -488,6 +497,7 @@ while (true)
             catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not save the nudge memory: {e.Message}"); }
         }
 
+        await managed.FlushAsync(config);
         await db.PutStateAsync(new StateDoc
         {
             At = DateTimeOffset.UtcNow,
@@ -527,6 +537,10 @@ while (true)
                     CloudSessionId = sess.CloudSessionId,
                     CloudSessionUrl = doc is { Local: true } ? null : sess.CloudSessionUrl,
                     Local = doc?.Local ?? false,
+                    Managed = doc?.Managed ?? false,
+                    ProfileId = doc?.ProfileId,
+                    Worktree = doc?.Worktree,
+                    Transcript = doc?.Transcript,
                     Question = sess.Status == "blocked" ? doc?.Question : null,
                     StartedAt = StartedAt(config, sess),
                 };
@@ -576,6 +590,130 @@ while (true)
     await WaitForNextPassAsync(db, feed, orc, intervalSec, woke, log);
 }
 
+// Starts the managed local agents: resumes the ones an agent restart left without a live fx session, launches one
+// per enabled profile that has no session, and forgets sessions whose profile was deleted or disabled while dead.
+async Task LaunchManagedAsync(ConfigDoc config)
+{
+    List<AgentProfileDoc> profiles;
+    try { profiles = await db.LoadAgentProfilesAsync(); }
+    catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read the local agent profiles: {e.Message}"); return; }
+    if (profiles.Count == 0) return;
+    var byProfile = new Dictionary<string, (string Key, CloudDoc Doc)>();
+    await orc.Local.WaitAsync();
+    try
+    {
+        var local = await db.LoadLocalAsync();
+        foreach (var (key, doc) in local.Sessions.Where(kv => kv.Value.Managed && kv.Value.ProfileId is not null))
+            byProfile[doc.ProfileId!] = (key, doc);
+    }
+    finally { orc.Local.Release(); }
+
+    // A session whose profile is gone (deleted in the dashboard) and has no live connection ends here; its worktree stays.
+    foreach (var (profileId, (key, doc)) in byProfile.Where(kv => profiles.All(p => p.Id != kv.Key)))
+    {
+        if (managed.IsLive(key)) continue;
+        managed.Discard(key);
+        await orc.ForgetAsync(key);
+        await log.WriteLineAsync($"{DateTime.Now:T} forgot {key}: its local agent profile is deleted (worktree kept{(doc.Worktree is null ? "" : $" at {doc.Worktree}")})");
+    }
+
+    foreach (var profile in profiles)
+    {
+        var repo = config.Repos.FirstOrDefault(r => r.Repo == profile.Repo);
+        if (repo is null)
+        {
+            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: unknown repo {profile.Repo}");
+            continue;
+        }
+        if (byProfile.TryGetValue(profile.Id, out var existing))
+        {
+            if (managed.IsLive(existing.Key)) continue;
+            if (dryRun) continue;
+            if (!profile.Enabled)
+            {
+                managed.Discard(existing.Key);
+                await orc.ForgetAsync(existing.Key);
+                await log.WriteLineAsync($"{DateTime.Now:T} forgot {existing.Key}: local agent {profile.Name} is disabled (worktree kept{(existing.Doc.Worktree is null ? "" : $" at {existing.Doc.Worktree}")})");
+                continue;
+            }
+            try { await managed.ResumeAsync(profile, repo, existing.Key, existing.Doc, CancellationToken.None); }
+            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not resume local agent {profile.Name} on {existing.Key}: {e.Message}"); }
+            continue;
+        }
+        if (!profile.Enabled || repo.Paused) continue;
+        if (dryRun)
+        {
+            await log.WriteLineAsync($"{DateTime.Now:T} [dry-run] local agent {profile.Name} would claim the next free issue of {profile.Repo}");
+            continue;
+        }
+        try { await managed.LaunchAsync(profile, repo, CancellationToken.None); }
+        catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not launch local agent {profile.Name}: {e.Message}"); orc.Changed(); }
+    }
+}
+
+// Ends a local session for good: a managed session's fx process is stopped and its worktree removed. The branch
+// is deleted too when its PR is finished, since the work is on the remote then.
+async Task EndLocalSessionAsync(RepoDoc repo, int issue, CloudDoc doc, bool prFinished)
+{
+    var key = LocalDoc.Key(repo.Repo, issue);
+    if (doc.Managed)
+    {
+        await managed.StopAsync(key);
+        if (!string.IsNullOrEmpty(doc.Worktree))
+        {
+            try
+            {
+                await GitWorktree.RemoveAsync(repo.Folder, doc.Worktree, issue, prFinished, CancellationToken.None);
+                await log.WriteLineAsync($"{DateTime.Now:T} removed the worktree of {key} at {doc.Worktree}");
+            }
+            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not remove the worktree of {key} at {doc.Worktree}: {e.Message}"); }
+        }
+    }
+    await orc.ForgetAsync(key);
+}
+
+// Sends a free-text message from the dashboard to one session: a cloud session directly, a managed local session
+// over ACP (queued for get_messages when it has no live connection), a human-started local session into its queue.
+async Task<string> MessageAsync(ConfigDoc config, CommandDoc cmd)
+{
+    var repo = config.Repos.FirstOrDefault(r => r.Repo == cmd.Repo);
+    if (repo is null) return $"unknown repo {cmd.Repo}";
+    if (cmd.Issue is not int n) return "missing issue number";
+    var text = cmd.Value is { ValueKind: System.Text.Json.JsonValueKind.String } v ? v.GetString() : null;
+    if (string.IsNullOrWhiteSpace(text)) return "missing message text";
+    var key = LocalDoc.Key(repo.Repo, n);
+    if (dryRun) return $"dry run: would send a message to {repo.Repo} #{n}";
+    var doc = repo.Cloud.GetValueOrDefault(n.ToString());
+    if (doc is null) return $"unknown session for {repo.Repo} #{n}";
+    try
+    {
+        if (doc.Local && doc.Managed && managed.SendAsync(key, text) == true)
+        {
+            await log.WriteLineAsync($"{DateTime.Now:T} sent a message to managed {key}: {text}");
+            return $"sent message to {repo.Repo} #{n}";
+        }
+        if (doc.Local)
+        {
+            if (await orc.AddMessageAsync(key, text) is null) return $"could not send message to {repo.Repo} #{n}: its session is gone";
+            await log.WriteLineAsync($"{DateTime.Now:T} queued a message for {key}: {text}");
+            return $"queued message for {repo.Repo} #{n}" + (doc.Managed ? "" : " (it reads messages with get_messages)");
+        }
+        if (!await CloudSessions.SendAsync(doc.Id, text, CancellationToken.None))
+            return $"could not send message to {repo.Repo} #{n}: the message was not sent";
+        await log.WriteLineAsync($"{DateTime.Now:T} sent a message to {key} (session {doc.Id}): {text}");
+        return $"sent message to {repo.Repo} #{n}";
+    }
+    catch (CloudSessionGoneException)
+    {
+        return $"could not send message to {repo.Repo} #{n}: its cloud session is gone";
+    }
+    catch (Exception e)
+    {
+        await log.WriteLineAsync($"{DateTime.Now:T} could not send a message to {key}: {e.Message}");
+        return $"could not send message to {repo.Repo} #{n}: {e.Message}";
+    }
+}
+
 // Every message to a worker goes through here, so the log shows what was said to which session. A local agent cannot be
 // sent to, so its message waits until it asks. A failure is not caught: the callers log it with the reason (session gone
 // or other error).
@@ -587,10 +725,17 @@ async Task<bool> SendToSessionAsync(ConfigDoc config, SessionInfo sess, string t
         await log.WriteLineAsync($"[dry-run] would send to {key} (session {sess.CloudSessionId}): {text}");
         return true;
     }
-    if (config.Repos.First(r => r.Repo == sess.Repo).Cloud.GetValueOrDefault(sess.Issue.ToString()) is { Local: true })
+    var tracked = config.Repos.First(r => r.Repo == sess.Repo).Cloud.GetValueOrDefault(sess.Issue.ToString());
+    if (tracked is { Managed: true })
+    {
+        // Sent over ACP; with no live connection the message is kept for get_messages instead.
+        if (managed.SendAsync(key, text) is null
+            && await orc.AddMessageAsync(key, text) is null) return false;
+    }
+    else if (tracked is { Local: true })
     {
         // Already kept: nothing to add. Gone: the callers log it as a session they could not reach.
-        if (await orc.AddMessageAsync(LocalDoc.Key(sess.Repo, sess.Issue), text) is not bool added) return false;
+        if (await orc.AddMessageAsync(key, text) is not bool added) return false;
         if (!added) return true;
     }
     else if (!await CloudSessions.SendAsync(sess.CloudSessionId, text, CancellationToken.None)) return false;
@@ -607,7 +752,7 @@ async Task EnsureWorkerLoginAsync()
 }
 
 // Blocks an issue and releases its session. The blocked label is set first: if that fails, the session keeps running.
-static async Task<string> BlockSessionAsync(ConfigDoc config, CommandDoc cmd, bool dryRun, OrcContext orc, TextWriter log)
+static async Task<string> BlockSessionAsync(ConfigDoc config, CommandDoc cmd, bool dryRun, OrcContext orc, ManagedAgents managed, TextWriter log)
 {
     var repo = config.Repos.FirstOrDefault(r => r.Repo == cmd.Repo);
     if (repo is null) return $"unknown repo {cmd.Repo}";
@@ -622,7 +767,9 @@ static async Task<string> BlockSessionAsync(ConfigDoc config, CommandDoc cmd, bo
         await log.WriteLineAsync($"{DateTime.Now:T} could not block {repo.Repo}#{n}: {e.Message}");
         return $"could not block {repo.Repo} #{n}: {e.Message}";
     }
-    // A cloud session is no longer tracked; it keeps running in claude.ai. A local agent is told by its next get_messages.
+    // A cloud session is no longer tracked; it keeps running in claude.ai. A local agent is told by its next
+    // get_messages. A managed local session is stopped over ACP instead; its worktree is kept for the user.
+    if (repo.Cloud.GetValueOrDefault(n.ToString()) is { Managed: true }) await managed.StopAsync(LocalDoc.Key(repo.Repo, n));
     if (repo.Cloud.Remove(n.ToString(), out var released) && released.Local) await orc.ForgetAsync(LocalDoc.Key(repo.Repo, n));
     // The session is released, so the issue is no longer in progress.
     try { await IssueLabels.RemoveInProgressAsync(repo.Folder, n, CancellationToken.None); }
@@ -633,7 +780,7 @@ static async Task<string> BlockSessionAsync(ConfigDoc config, CommandDoc cmd, bo
 // Releases an issue from its session, for the user to manage. Like parking, the blocked label is set first so the
 // orchestrator never takes the issue again until it is returned to the queue. Then a cloud session is told to stop,
 // while a local agent cannot be sent to, so its session is simply dropped and the user manages it in that terminal.
-static async Task<string> ReleaseAsync(ConfigDoc config, CommandDoc cmd, bool dryRun, OrcContext orc, TextWriter log)
+static async Task<string> ReleaseAsync(ConfigDoc config, CommandDoc cmd, bool dryRun, OrcContext orc, ManagedAgents managed, TextWriter log)
 {
     var repo = config.Repos.FirstOrDefault(r => r.Repo == cmd.Repo);
     if (repo is null) return $"unknown repo {cmd.Repo}";
@@ -675,7 +822,9 @@ static async Task<string> ReleaseAsync(ConfigDoc config, CommandDoc cmd, bool dr
             return $"could not release {repo.Repo} #{n}: {e.Message}";
         }
     }
-    // A local session gets no stop message: the user manages it in its terminal from here.
+    // A local session gets no stop message: the user manages it in its terminal from here. A managed one is
+    // stopped over ACP instead (its fx session is closed); its worktree is kept for the user.
+    if (tracked is { Managed: true }) await managed.StopAsync(LocalDoc.Key(repo.Repo, n));
     if (repo.Cloud.Remove(n.ToString(), out var released) && released.Local) await orc.ForgetAsync(LocalDoc.Key(repo.Repo, n));
     // The issue is released, so none of the session's labels stay on it.
     foreach (var clear in new Func<Task>[]
@@ -689,7 +838,10 @@ static async Task<string> ReleaseAsync(ConfigDoc config, CommandDoc cmd, bool dr
         catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not clear a label on {repo.Repo}#{n} on release: {e.Message}"); }
     }
     var stopped = gone ? " (its cloud session was already gone)" : "";
-    var how = tracked is null ? "no session was tracked" : tracked.Local ? "its local session is left for the user to manage" : "told its cloud session to stop";
+    var how = tracked is null ? "no session was tracked"
+        : tracked.Managed ? $"stopped its managed session (its worktree at {tracked.Worktree} is left for you)"
+        : tracked.Local ? "its local session is left for the user to manage"
+        : "told its cloud session to stop";
     return $"released {repo.Repo} #{n}: {how}{stopped} and stopped tracking it";
 }
 

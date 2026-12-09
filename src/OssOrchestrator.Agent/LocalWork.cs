@@ -22,13 +22,21 @@ public static class LocalWork
             LaunchedAt: repo.Launched.ToDictionary(kv => $"{repo.Repo}#{kv.Key}", kv => kv.Value),
             NowMs: nowMs)).FirstOrDefault()?.Issue;
 
-    /// <summary>The worker prompt for a claimed issue.</summary>
-    public static string Prompt(RepoDoc repo, int issue)
+    /// <summary>
+    /// The worker prompt for a claimed issue. With <paramref name="worktree"/>, the session the orchestrator started
+    /// already works in that worktree on its branch, so it creates neither and leaves the worktree to the orchestrator.
+    /// </summary>
+    public static string Prompt(RepoDoc repo, int issue, string? worktree = null)
     {
         using var stream = typeof(LocalWork).Assembly.GetManifestResourceStream("worker.md")
             ?? throw new InvalidOperationException("worker.md is not embedded");
-        return new StreamReader(stream).ReadToEnd()
+        var prompt = new StreamReader(stream).ReadToEnd()
             .Replace("{{repo}}", repo.Repo).Replace("{{folder}}", repo.Folder).Replace("{{issue}}", issue.ToString());
+        if (worktree is null) return prompt;
+        return prompt
+            .Replace($"work in your own git worktree of {repo.Folder}, on a new branch named fix/{issue}-short-description from the latest main",
+                $"work in the git worktree at {worktree}, on the branch fix/{issue} that the orchestrator already created for you from the latest main")
+            .Replace("Remove your worktree after that.", "The orchestrator removes this worktree after that.");
     }
 
     /// <summary>The question as the dashboard shows it.</summary>

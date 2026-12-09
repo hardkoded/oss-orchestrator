@@ -14,6 +14,16 @@ public sealed class CloudDoc
     public string? Question { get; set; }
     /// <summary>Messages a local agent has not read yet. It cannot be sent to, so it asks for them.</summary>
     public List<string> Messages { get; set; } = [];
+    /// <summary>True for a local session the orchestrator itself started over ACP (see ManagedAgents). It can be sent to.</summary>
+    public bool Managed { get; set; }
+    /// <summary>The id of the local agent profile that owns this session (see AgentProfileDoc).</summary>
+    public string? ProfileId { get; set; }
+    /// <summary>The worktree the session works in. The orchestrator creates it before the session and removes it when the session ends.</summary>
+    public string? Worktree { get; set; }
+    /// <summary>The ACP session id fx assigned, so the session can be resumed after an agent restart.</summary>
+    public string? AcpSessionId { get; set; }
+    /// <summary>The tail of what the agent said and did, as the dashboard shows it. Only kept for managed sessions.</summary>
+    public string? Transcript { get; set; }
 }
 
 /// <summary>Starts cloud sessions by firing the routine, and sends messages to running ones.</summary>

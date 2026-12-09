@@ -32,6 +32,14 @@ fx mcp add orc http://127.0.0.1:5391/mcp
 ln -s "$PWD/skills/orc-worker" ~/.fx/skills/orc-worker
 ```
 
+## Agents the orchestrator runs itself
+
+The dashboard's Agents tab holds profiles for local agents the orchestrator starts and controls itself with fx over ACP (`fx acp`, found on the PATH or at `ORC_FX_PATH`). A profile has a name, a working folder, a model (and optional provider, effort and permission mode), the repo to claim tickets from, and an on/off switch. One enabled profile is one fx session at a time: the agent claims the next free issue of its repo (the same claim a hand-started agent makes), creates a worktree under the working folder on branch `fix/<issue>`, starts fx there with the worker prompt, and streams what the agent says and does into the session's details. The orc MCP tools reach the session through the ACP connection, so no fx MCP setup is needed for these.
+
+The worktree is removed when the session ends for good (its PR is merged or closed, or the issue is closed), and the branch too when the PR is finished. Parking or releasing a managed session stops its fx session but keeps the worktree for you. If the orchestrator restarts, it resumes the saved fx session; when that fails, the session is forgotten and the worktree kept. Deleting or turning off a profile stops future sessions, not one already running.
+
+The permission mode is the profile's: `full-access` (the default) lets the worker run everything without asking, like a cloud worker; `ask` would leave its questions unanswered, since nobody is at a terminal. Messages from the dashboard reach a managed session as a prompt (steered into a running turn when fx supports it), a cloud session directly, and a hand-started local session through `get_messages` as before — the message box is in every session's details.
+
 ## History
 
 After each pass the agent records the totals of all repos in `state`: open issues, PRs merged in the last 24 hours, open sessions and sessions that use a work slot. There is one document per UTC day (`history-yyyy-MM-dd`). A point is added when a number changes, or after an hour. A pass that could not read all of GitHub is not recorded. Once, the agent rebuilds the open and merged counts of the past 30 days from GitHub (`history-backfill`). The dashboard's History tab charts the last 30 days.

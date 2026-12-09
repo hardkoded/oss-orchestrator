@@ -88,6 +88,54 @@ public sealed class SessionStatus
     public string? Question { get; set; }
     /// <summary>When the agent launched the session. Null for one it did not launch.</summary>
     public DateTimeOffset? StartedAt { get; set; }
+    /// <summary>True for a local session the orchestrator started over ACP. It can be sent to.</summary>
+    public bool Managed { get; set; }
+    /// <summary>The local agent profile that owns a managed session.</summary>
+    public string? ProfileId { get; set; }
+    /// <summary>The worktree a managed session works in.</summary>
+    public string? Worktree { get; set; }
+    /// <summary>The tail of a managed session's messages and tool activity.</summary>
+    public string? Transcript { get; set; }
+}
+
+/// <summary>
+/// One local agent the orchestrator runs itself, managed from the dashboard's Agents tab. The agent reads these
+/// documents (ids "agent-…") and keeps one fx ACP session per enabled profile. Mirrored in the agent project.
+/// </summary>
+public sealed class AgentProfileDoc
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    /// <summary>The folder on the agent's machine under which the profile's worktrees are created.</summary>
+    public string Pwd { get; set; } = "";
+    /// <summary>The repo ("owner/name") whose issues the profile claims.</summary>
+    public string Repo { get; set; } = "";
+    /// <summary>The fx model id. Null uses fx's saved default.</summary>
+    public string? Model { get; set; }
+    public string? Provider { get; set; }
+    public string? Effort { get; set; }
+    /// <summary>ask, auto or full-access.</summary>
+    public string PermissionMode { get; set; } = "full-access";
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>Trims the form's values and checks them. Null when the profile can be saved.</summary>
+    public static string? Validate(AgentProfileDoc profile)
+    {
+        profile.Name = profile.Name.Trim();
+        profile.Pwd = profile.Pwd.Trim();
+        profile.Repo = profile.Repo.Trim();
+        profile.Model = NullIfBlank(profile.Model);
+        profile.Provider = NullIfBlank(profile.Provider);
+        profile.Effort = NullIfBlank(profile.Effort);
+        profile.PermissionMode = string.IsNullOrWhiteSpace(profile.PermissionMode) ? "full-access" : profile.PermissionMode.Trim();
+        if (profile.Name.Length == 0 || profile.Name.Length > 60) return "A name of 1 to 60 letters is needed.";
+        if (!Path.IsPathFullyQualified(profile.Pwd)) return "The working folder must be a full path on the agent's machine.";
+        if (!profile.Repo.Contains('/')) return "The repo must look like owner/name.";
+        if (profile.PermissionMode is not ("ask" or "auto" or "full-access")) return "Permission mode must be ask, auto or full-access.";
+        return null;
+
+        static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    }
 }
 
 public sealed class RepoIssues
@@ -185,6 +233,19 @@ public sealed class OrcDb(Container config, Container commands, Container state,
     public Task PutEventAsync(EventDoc doc, CancellationToken ct = default) => events.UpsertItemAsync(doc, new PartitionKey(doc.Repo), cancellationToken: ct);
 
     public Task QueueAsync(CommandDoc cmd) => commands.UpsertItemAsync(cmd, new PartitionKey(cmd.Id));
+
+    /// <summary>The local agent profiles of the Agents tab ("agent-…" documents in the config container).</summary>
+    public Task<List<AgentProfileDoc>> AgentProfilesAsync() =>
+        QueryAsync<AgentProfileDoc>(config, new QueryDefinition("SELECT * FROM c WHERE STARTSWITH(c.id, 'agent-') ORDER BY c.name"));
+
+    public Task PutAgentProfileAsync(AgentProfileDoc profile) =>
+        config.UpsertItemAsync(profile, new PartitionKey(profile.Id));
+
+    public async Task DeleteAgentProfileAsync(string id)
+    {
+        try { await config.DeleteItemAsync<AgentProfileDoc>(id, new PartitionKey(id)); }
+        catch (CosmosException e) when (e.StatusCode == HttpStatusCode.NotFound) { }
+    }
 
     private static async Task<T?> ReadOrNull<T>(Container container, string id) where T : class
     {

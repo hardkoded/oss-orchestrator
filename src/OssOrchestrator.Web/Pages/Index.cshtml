@@ -74,6 +74,33 @@
         </li>
     }
 
+    async Task AgentFields(AgentProfileDoc? p)
+    {
+        <label>Name <input name="name" required maxlength="60" value="@p?.Name" placeholder="fx worker" /></label>
+        <label>Working folder (worktrees go here) <input name="pwd" required value="@p?.Pwd" placeholder="/Users/you/worktrees" /></label>
+        <label>Repo
+            <select name="repo">
+                @foreach (var r in config?.Repos ?? [])
+                {
+                    <option value="@r.Repo" selected="@(p?.Repo == r.Repo)">@Short(r.Repo)</option>
+                }
+            </select>
+        </label>
+        <label>Model <input name="model" value="@p?.Model" placeholder="fx default" /></label>
+        <label>Provider <input name="provider" value="@p?.Provider" placeholder="optional" /></label>
+        <label>Effort <input name="effort" value="@p?.Effort" placeholder="optional" /></label>
+        <label>Permission mode
+            <select name="permission">
+                @foreach (var mode in new[] { "ask", "auto", "full-access" })
+                {
+                    <option value="@mode" selected="@((p?.PermissionMode ?? "full-access") == mode)">@mode</option>
+                }
+            </select>
+        </label>
+        <label class="check"><input type="checkbox" name="enabled" value="true" checked="@(p?.Enabled ?? true)" /> Enabled — claim work on its own</label>
+        @if (p is not null) { <input type="hidden" name="id" value="@p.Id" /> }
+    }
+
     async Task Row(SessionNode n)
     {
         var s = n.Session;
@@ -190,6 +217,7 @@
         <a href="#activity" data-tab="activity">Activity</a>
         <a href="#history" data-tab="history">History</a>
         <a href="#repos" data-tab="repos">Repos</a>
+        <a href="#agents" data-tab="agents">Agents</a>
     </nav>
 
     <div class="layout">
@@ -477,6 +505,38 @@
                     }
                 }
             </div>
+
+            <div class="pane" data-pane="agents">
+                <p class="sub">Local agents the orchestrator runs itself with fx over ACP, one session per agent. An enabled agent claims the next free issue of its repo, works in its own worktree under the working folder, and the worktree is removed when the session ends. Pause the repo to stop it claiming; turn it off here to stop future sessions.</p>
+                @if (!string.IsNullOrEmpty(Model.ProfilesError)) { <p class="banner bad">@Model.ProfilesError</p> }
+                <form method="post" asp-page-handler="Agent" class="agentform">
+                    <h3>New local agent</h3>
+                    @{ await AgentFields(null); }
+                    <button type="submit">Add local agent</button>
+                </form>
+                @foreach (var p in Model.Profiles)
+                {
+                    var running = board.All.FirstOrDefault(n => n.Session.ProfileId == p.Id);
+                    <article class="card agentcard">
+                        <h3>@p.Name <span class="chip">@(p.Enabled ? "on" : "off")</span></h3>
+                        <p class="sub">@Short(p.Repo) · worktrees in <code>@p.Pwd</code> · @(p.Model ?? "fx default model") · @p.PermissionMode</p>
+                        @if (running is not null)
+                        {
+                            <p class="sub">Working on <a href="#sessions/@Key(running.Session)">#@running.Session.Issue @running.Session.Title</a></p>
+                        }
+                        else { <p class="sub">No session right now.</p> }
+                        <form method="post" asp-page-handler="Agent" class="agentform">
+                            @{ await AgentFields(p); }
+                            <button type="submit">Save</button>
+                        </form>
+                        <form method="post" asp-page-handler="Agent" onsubmit="return confirm('Delete local agent @p.Name? A session it started keeps its worktree and ends on its own.')">
+                            <input type="hidden" name="id" value="@p.Id" />
+                            <input type="hidden" name="delete" value="1" />
+                            <button type="submit" class="quiet">Delete</button>
+                        </form>
+                    </article>
+                }
+            </div>
         </main>
 
         <aside class="detail" aria-label="Session details">
@@ -494,6 +554,13 @@
                         @if (s.StartedAt is { } started) { <text>· started </text><time data-local datetime="@started.ToString("O")">@started.UtcDateTime.ToString("MM-dd HH:mm") UTC</time> }
                     </p>
                     @if (s.Local) { <p class="chip">local agent</p> }
+                    @if (s.Managed) { <p class="chip">managed · fx ACP</p> }
+                    @if (s.Worktree is not null) { <p class="sub">Worktree <code>@s.Worktree</code></p> }
+                    @if (s.Transcript is not null)
+                    {
+                        <h3>Latest messages</h3>
+                        <pre class="transcript">@s.Transcript</pre>
+                    }
                     @if (s.Question is not null)
                     {
                         <h3>Question</h3>
@@ -563,6 +630,16 @@
                             @(parkWaits ? "Waiting for the agent" : "Park issue")
                         </button>
                     </div>
+                    @{
+                        var messageWaits = Model.IsPending(s.Repo, s.Issue, "message");
+                    }
+                    <form method="post" asp-page-handler="Message" class="messageform">
+                        <input type="hidden" name="repo" value="@s.Repo" />
+                        <input type="hidden" name="issue" value="@s.Issue" />
+                        <input name="text" maxlength="4000" placeholder="Message this session…" aria-label="Message to @Short(s.Repo) #@s.Issue" disabled="@messageWaits" required />
+                        <button type="submit" disabled="@messageWaits">@(messageWaits ? "Waiting for the agent" : "Send message")</button>
+                    </form>
+                    @if (s.Local && !s.Managed) { <p class="sub">A local agent reads this with get_messages.</p> }
                 </article>
             }
         </aside>

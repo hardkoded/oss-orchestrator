@@ -1,0 +1,201 @@
+using System.IO.Pipelines;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using OssOrchestrator.Agent;
+
+namespace OssOrchestrator.Tests;
+
+public class AcpClientTests
+{
+    private static JsonElement Json(string text) => JsonDocument.Parse(text).RootElement.Clone();
+
+    [Fact]
+    public void Launch_args_carry_the_profile_choices()
+    {
+        Assert.Equal(["acp", "--model", "m", "--provider", "gateway", "--effort", "high", "--permission-mode", "auto"],
+            AcpClient.ArgsFor("m", "gateway", "high", "auto"));
+        Assert.Equal(["acp", "--permission-mode", "full-access"], AcpClient.ArgsFor(null, "", null, "bogus"));
+    }
+
+    [Fact]
+    public void Updates_read_as_transcript_lines()
+    {
+        Assert.Equal("Hello", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello"}}""")));
+        Assert.Equal("\n> hi\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"hi"}}""")));
+        Assert.Equal("· Run tests\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"tool_call","title":"Run tests","kind":"execute","status":"pending"}""")));
+        Assert.Equal("· Run tests failed\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"tool_call_update","title":"Run tests","status":"failed"}""")));
+        Assert.Null(ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"pondering"}}""")));
+        Assert.Null(ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"usage_update","size":42}""")));
+    }
+
+    private sealed class FakeFx : IAsyncDisposable
+    {
+        public readonly Pipe ClientToServer = new();
+        public readonly Pipe ServerToClient = new();
+        public readonly List<JsonElement> Updates = [];
+        public JsonElement? NewSessionParams;
+        public JsonElement? PermissionResponse;
+        public bool SawSteer;
+        public readonly TaskCompletionSource SawFirstPrompt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource SawSteerPrompt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource SawSecondPrompt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Task _server;
+
+        public AcpClient Client { get; }
+
+        public FakeFx()
+        {
+            Client = new AcpClient(
+                new StreamReader(ServerToClient.Reader.AsStream()),
+                new StreamWriter(ClientToServer.Writer.AsStream()),
+                update =>
+                {
+                    if (update.TryGetProperty("update", out var u))
+                        lock (Updates) Updates.Add(u.Clone());
+                });
+            _server = Task.Run(ServerAsync);
+        }
+
+        public async Task UntilAsync(Func<bool> seen)
+        {
+            for (var i = 0; i < 200 && !seen(); i++) await Task.Delay(25);
+            Assert.True(seen(), "the fake fx server did not get there in time");
+        }
+
+        private async Task ServerAsync()
+        {
+            var reader = new StreamReader(ClientToServer.Reader.AsStream());
+            var writer = new StreamWriter(ServerToClient.Writer.AsStream()) { AutoFlush = true };
+            var prompts = 0;
+            long? firstPromptId = null;
+            string? line;
+            while ((line = await reader.ReadLineAsync()) is not null)
+            {
+                var message = Json(line);
+                var id = message.TryGetProperty("id", out var i) ? i.GetInt64() : (long?)null;
+                var method = message.TryGetProperty("method", out var m) ? m.GetString() : null;
+                if (method is null)
+                {
+                    // A client answer (to our permission request).
+                    if (message.TryGetProperty("result", out var result)) PermissionResponse = result.Clone();
+                    continue;
+                }
+                var parameters = message.GetProperty("params");
+                switch (method)
+                {
+                    case "initialize":
+                        await Reply(writer, id, """{"protocolVersion":1,"agentCapabilities":{"_meta":{"fx":{"steering":true}}}}""");
+                        break;
+                    case "session/new":
+                        NewSessionParams = parameters.Clone();
+                        await Reply(writer, id, """{"sessionId":"sess-1"}""");
+                        await Notify(writer, """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello "}}""");
+                        break;
+                    case "session/prompt":
+                        prompts++;
+                        var steer = parameters.TryGetProperty("_meta", out var meta)
+                            && meta.TryGetProperty("fx", out var fx)
+                            && fx.TryGetProperty("steer", out var s) && s.GetBoolean();
+                        if (steer)
+                        {
+                            SawSteer = true;
+                            SawSteerPrompt.TrySetResult();
+                            await EndTurn(writer, firstPromptId, id);
+                        }
+                        else if (prompts == 1)
+                        {
+                            // The turn runs on; the loop keeps reading so the steering prompt can arrive.
+                            firstPromptId = id;
+                            SawFirstPrompt.TrySetResult();
+                        }
+                        else
+                        {
+                            SawSecondPrompt.TrySetResult();
+                            // Ask for permission mid-turn; the client must pick the allow option.
+                            await writer.WriteLineAsync(new JsonObject
+                            {
+                                ["jsonrpc"] = "2.0", ["id"] = 99, ["method"] = "session/request_permission",
+                                ["params"] = JsonNode.Parse("""{"sessionId":"sess-1","options":[{"optionId":"no","kind":"reject_once"},{"optionId":"yes","kind":"allow_once"}]}"""),
+                            }.ToJsonString());
+                            // The client's answer arrives on this same stream: read it here, since the
+                            // dispatch loop is busy in this handler.
+                            string? answer;
+                            while ((answer = await reader.ReadLineAsync()) is not null)
+                            {
+                                var parsed = Json(answer);
+                                if (!parsed.TryGetProperty("method", out _) && parsed.TryGetProperty("result", out var r))
+                                {
+                                    PermissionResponse = r.Clone();
+                                    break;
+                                }
+                            }
+                            await Reply(writer, id, """{"stopReason":"end_turn"}""");
+                        }
+                        break;
+                }
+            }
+        }
+
+        private async Task EndTurn(StreamWriter writer, long? promptId, long? steerId)
+        {
+            await Notify(writer, """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"world"}}""");
+            if (steerId is { } sid) await Reply(writer, sid, """{"stopReason":"end_turn","_meta":{"fx":{"steering":"absorbed"}}}""");
+            await Reply(writer, promptId, """{"stopReason":"end_turn"}""");
+        }
+
+        private static Task Reply(StreamWriter writer, long? id, string result) =>
+            writer.WriteLineAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = JsonNode.Parse(result),
+            }.ToJsonString());
+
+        private static Task Notify(StreamWriter writer, string update) =>
+            writer.WriteLineAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0", ["method"] = "session/update",
+                ["params"] = new JsonObject { ["sessionId"] = "sess-1", ["update"] = JsonNode.Parse(update) },
+            }.ToJsonString());
+
+        public async ValueTask DisposeAsync()
+        {
+            await Client.DisposeAsync();
+            await ClientToServer.Writer.CompleteAsync();
+            await ServerToClient.Writer.CompleteAsync();
+            try { await _server.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (Exception) { /* the pipes are closed */ }
+        }
+    }
+
+    [Fact]
+    public async Task Initialize_new_session_prompt_and_steering()
+    {
+        await using var fx = new FakeFx();
+        await fx.Client.InitializeAsync(CancellationToken.None);
+        Assert.True(fx.Client.SupportsSteering);
+
+        var sessionId = await fx.Client.NewSessionAsync("/tmp/wt", "http://127.0.0.1:5391/mcp", CancellationToken.None);
+        Assert.Equal("sess-1", sessionId);
+        var sent = fx.NewSessionParams!.Value;
+        Assert.Equal("/tmp/wt", sent.GetProperty("cwd").GetString());
+        Assert.Equal("http://127.0.0.1:5391/mcp", sent.GetProperty("mcpServers")[0].GetProperty("url").GetString());
+        Assert.Equal(JsonValueKind.Array, sent.GetProperty("mcpServers")[0].GetProperty("headers").ValueKind);
+        await fx.UntilAsync(() => fx.Updates.Count >= 1);
+
+        fx.Client.Send("first");
+        await fx.SawFirstPrompt.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await fx.UntilAsync(() => fx.Client.Busy);
+
+        // While the first turn runs, the next message steers it.
+        fx.Client.Send("second");
+        await fx.SawSteerPrompt.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(fx.SawSteer);
+        await fx.UntilAsync(() => fx.Updates.Any(u => ManagedAgents.DescribeUpdate(u) == "world"));
+
+        // A later prompt is a normal turn, and a permission request is answered with the allow option.
+        fx.Client.Send("third");
+        await fx.SawSecondPrompt.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await fx.UntilAsync(() => fx.PermissionResponse is not null);
+        var outcome = fx.PermissionResponse!.Value.GetProperty("outcome");
+        Assert.Equal("yes", outcome.GetProperty("optionId").GetString());
+    }
+}

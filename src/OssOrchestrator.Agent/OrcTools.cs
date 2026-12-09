@@ -48,6 +48,45 @@ public sealed class OrcContext(IConfigStore store, string panelRepos, bool dryRu
         finally { Local.Release(); }
     }
 
+    /// <summary>
+    /// Claims a free issue for a local session and saves that session. <paramref name="session"/> builds the session
+    /// document for the picked issue. Null when no issue is free. The caller holds <see cref="Claims"/> and has
+    /// registered the repo folder with <see cref="GhEnv"/>, as the MCP tools and the passes do.
+    /// </summary>
+    public async Task<int?> ClaimAsync(RepoDoc settings, int? only, Func<int, CloudDoc> session, CancellationToken ct)
+    {
+        var issues = await GitHub.OpenIssuesAsync(new RepoSettings(settings.Repo, settings.Folder, settings.Paused, settings.Auto), ct);
+        issues = await GitHub.WithPriorityTimesAsync(settings, issues, Log, ct);
+        // A pass ends the session of an issue with a merged or closed PR, so such an issue cannot be claimed.
+        var finished = await GitHub.FinishedPrsByIssueAsync(settings.Folder, ct);
+        issues = issues.Where(i => !finished.ContainsKey(i.Number)).ToList();
+        var now = DateTimeOffset.UtcNow;
+        if (LocalWork.Pick(settings, issues, only, now.ToUnixTimeMilliseconds()) is not int n) return null;
+        try { await Brief.SyncReferenceAsync(settings.Repo, ct); }
+        catch (Exception e) { await Log.WriteLineAsync($"{DateTime.Now:T} could not sync the reference fork for {settings.Repo}: {e.Message}"); }
+        await IssueLabels.MarkInProgressAsync(settings.Folder, n, ct);
+        try
+        {
+            await Local.WaitAsync(ct);
+            try
+            {
+                var local = await Store.LoadLocalAsync();
+                local.Sessions[LocalDoc.Key(settings.Repo, n)] = session(n);
+                await Store.SaveLocalAsync(local);
+            }
+            finally { Local.Release(); }
+        }
+        catch
+        {
+            // Without a saved session nothing would ever free the label.
+            await IssueLabels.RemoveInProgressAsync(settings.Folder, n, CancellationToken.None);
+            throw;
+        }
+        Changed();
+        await Log.WriteLineAsync($"{DateTime.Now:T} claimed {settings.Repo}#{n} for a local session");
+        return n;
+    }
+
     public void Changed() => Interlocked.Exchange(ref _changed, 1);
 
     /// <summary>True once after a tool changed something, so the next pass starts right away.</summary>
@@ -71,38 +110,12 @@ public sealed class OrcTools(OrcContext orc)
             try
             {
                 var settings = await OpenAsync(repo, ct, withSessions: true);
-                var issues = await orc.GitHub.OpenIssuesAsync(new RepoSettings(settings.Repo, settings.Folder, settings.Paused, settings.Auto), ct);
-                issues = await orc.GitHub.WithPriorityTimesAsync(settings, issues, orc.Log, ct);
-                // A pass ends the session of an issue with a merged or closed PR, so such an issue cannot be claimed.
-                var finished = await orc.GitHub.FinishedPrsByIssueAsync(settings.Folder, ct);
-                issues = issues.Where(i => !finished.ContainsKey(i.Number)).ToList();
-                var now = DateTimeOffset.UtcNow;
-                if (LocalWork.Pick(settings, issues, issue, now.ToUnixTimeMilliseconds()) is not int n)
+                var created = DateTimeOffset.UtcNow;
+                if (await orc.ClaimAsync(settings, issue,
+                        n => new CloudDoc { Id = $"local-{Guid.NewGuid():N}", Local = true, CreatedAt = created }, ct) is not int n)
                     return issue is null
                         ? $"No free issue in {repo}. Nothing was claimed."
                         : throw new McpException($"{repo}#{issue} is not free: it is closed, paused, ignored, assigned, parked, in progress, already has a session or a merged or closed PR, or was started in the last 15 minutes.");
-                try { await Brief.SyncReferenceAsync(settings.Repo, ct); }
-                catch (Exception e) { await orc.Log.WriteLineAsync($"{DateTime.Now:T} could not sync the reference fork for {settings.Repo}: {e.Message}"); }
-                await IssueLabels.MarkInProgressAsync(settings.Folder, n, ct);
-                try
-                {
-                    await orc.Local.WaitAsync(ct);
-                    try
-                    {
-                        var local = await orc.Store.LoadLocalAsync();
-                        local.Sessions[LocalDoc.Key(settings.Repo, n)] = new CloudDoc { Id = $"local-{Guid.NewGuid():N}", Local = true, CreatedAt = now };
-                        await orc.Store.SaveLocalAsync(local);
-                    }
-                    finally { orc.Local.Release(); }
-                }
-                catch
-                {
-                    // Without a saved session nothing would ever free the label.
-                    await IssueLabels.RemoveInProgressAsync(settings.Folder, n, CancellationToken.None);
-                    throw;
-                }
-                orc.Changed();
-                await orc.Log.WriteLineAsync($"{DateTime.Now:T} a local agent claimed {repo}#{n}");
                 return LocalWork.Prompt(settings, n);
             }
             finally { orc.Claims.Release(); }

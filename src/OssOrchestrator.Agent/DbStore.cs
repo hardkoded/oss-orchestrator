@@ -162,6 +162,35 @@ public sealed class SessionStatus
     public string? Question { get; set; }
     /// <summary>When the agent launched the session. Null for one it did not launch.</summary>
     public DateTimeOffset? StartedAt { get; set; }
+    /// <summary>True for a local session the orchestrator started over ACP. It can be sent to.</summary>
+    public bool Managed { get; set; }
+    /// <summary>The local agent profile that owns a managed session.</summary>
+    public string? ProfileId { get; set; }
+    /// <summary>The worktree a managed session works in.</summary>
+    public string? Worktree { get; set; }
+    /// <summary>The tail of a managed session's messages and tool activity.</summary>
+    public string? Transcript { get; set; }
+}
+
+/// <summary>
+/// One local agent the orchestrator runs itself, created from the dashboard's Agents tab. The agent reads these
+/// documents (ids "agent-…") and keeps one fx ACP session per enabled profile. Mirrored in the web project.
+/// </summary>
+public sealed class AgentProfileDoc
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    /// <summary>The folder on this machine under which the profile's worktrees are created.</summary>
+    public string Pwd { get; set; } = "";
+    /// <summary>The repo ("owner/name") whose issues the profile claims.</summary>
+    public string Repo { get; set; } = "";
+    /// <summary>The fx model id. Empty uses fx's saved default.</summary>
+    public string? Model { get; set; }
+    public string? Provider { get; set; }
+    public string? Effort { get; set; }
+    /// <summary>ask, auto or full-access. Empty means full-access.</summary>
+    public string? PermissionMode { get; set; }
+    public bool Enabled { get; set; } = true;
 }
 
 public sealed class RepoIssues
@@ -266,6 +295,16 @@ public sealed class DbStore(Container config, Container commands, Container stat
     }
 
     public Task SaveLocalAsync(LocalDoc doc) => Retry.WriteAsync(() => config.UpsertItemAsync(doc, new PartitionKey(doc.Id)));
+
+    /// <summary>The local agent profiles the dashboard manages ("agent-…" documents in the config container).</summary>
+    public async Task<List<AgentProfileDoc>> LoadAgentProfilesAsync()
+    {
+        var result = new List<AgentProfileDoc>();
+        var query = config.GetItemQueryIterator<AgentProfileDoc>(
+            new QueryDefinition("SELECT * FROM c WHERE STARTSWITH(c.id, 'agent-') ORDER BY c.name"));
+        while (query.HasMoreResults) result.AddRange(await query.ReadNextAsync());
+        return result;
+    }
 
     public async Task<List<CommandDoc>> PendingCommandsAsync()
     {
