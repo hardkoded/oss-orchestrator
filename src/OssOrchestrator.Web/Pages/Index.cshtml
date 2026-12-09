@@ -564,7 +564,8 @@
                             @foreach (var line in s.Transcript.Split('\n'))
                             {
                                 if (line.Trim().Length == 0) { continue; }
-                                var kind = line.StartsWith("· call_") ? "legacy" : line.StartsWith("· ") ? "tool" : "assistant";
+                                var shown = line.StartsWith("[") && line.IndexOf("] ") > 0 ? line[(line.IndexOf("] ") + 2)..] : line;
+                                var kind = shown.StartsWith("· call_") ? "legacy" : shown.StartsWith("· ") ? "tool" : "assistant";
                                 <div class="txline" data-kind="@kind">@line</div>
                             }
                         </pre>

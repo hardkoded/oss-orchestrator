@@ -22,6 +22,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     private readonly Dictionary<string, int> _idleNudges = [];
     /// <summary>"session》call id" → the type, name and command of a tool call, so its completion update can reuse them.</summary>
     private readonly Dictionary<string, (string Type, string Name, string? Command)> _toolSummaries = [];
+    /// <summary>The kind of the last transcript entry per session, so streamed assistant text is stamped only at its start.</summary>
+    private readonly Dictionary<string, string> _lastEntryKind = [];
     private readonly object _gate = new();
 
     /// <summary>Where the fx executable is. ORC_FX_PATH overrides the fx on the PATH.</summary>
@@ -238,6 +240,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             _idleNudges.Remove(key);
             foreach (var id in _toolSummaries.Keys.Where(k => k.StartsWith($"{key}»", StringComparison.Ordinal)).ToList())
                 _toolSummaries.Remove(id);
+            _lastEntryKind.Remove(key);
         }
     }
 
@@ -404,6 +407,10 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         lock (_gate)
         {
             if (!_transcripts.TryGetValue(key, out var buffer)) buffer = _transcripts[key] = new StringBuilder();
+            // Stamp each entry with the time it arrived; streamed assistant chunks only at their first fragment.
+            if (!(kind == "agent_message_chunk" && _lastEntryKind.GetValueOrDefault(key) == kind))
+                text = $"[{DateTimeOffset.Now:HH:mm:ss}] " + text.TrimStart('\n');
+            _lastEntryKind[key] = kind ?? "";
             buffer.Append(text);
             if (buffer.Length > TranscriptCap) buffer.Remove(0, buffer.Length - TranscriptCap);
             _lastActivity[key] = DateTimeOffset.UtcNow;
