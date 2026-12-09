@@ -184,7 +184,6 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         if (client is null || client.SessionId is null || applied is null) return;
         var appliedChanges = new List<string>();
         var busy = false;
-        var failed = false;
 
         async Task TryAsync(string what, Func<Task> change)
         {
@@ -192,7 +191,6 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             catch (AcpException e) when (e.Code == -32600) { busy = true; }
             catch (Exception e)
             {
-                failed = true;
                 await log.WriteLineAsync($"{DateTime.Now:T} could not apply {what} to {key}: {e.Message}");
             }
         }
