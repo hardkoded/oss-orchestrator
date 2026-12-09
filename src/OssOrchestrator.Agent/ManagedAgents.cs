@@ -14,6 +14,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     private readonly Dictionary<string, StringBuilder> _transcripts = [];
     /// <summary>The profile each live session was started with, so edits can be applied to it instead of restarting it.</summary>
     private readonly Dictionary<string, AgentProfileDoc> _applied = [];
+    /// <summary>When arriving messages last woke a pass, so the dashboard transcript stays fresh without a pass per chunk.</summary>
+    private DateTimeOffset _lastMessageWake = DateTimeOffset.MinValue;
     private readonly object _gate = new();
 
     /// <summary>Where the fx executable is. ORC_FX_PATH overrides the fx on the PATH.</summary>
@@ -290,6 +292,14 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             if (!_transcripts.TryGetValue(key, out var buffer)) buffer = _transcripts[key] = new StringBuilder();
             buffer.Append(text);
             if (buffer.Length > TranscriptCap) buffer.Remove(0, buffer.Length - TranscriptCap);
+            // Wake a pass at most once a minute while messages arrive, so the dashboard shows them promptly;
+            // the pass is what flushes transcripts into the state the dashboard reads.
+            var now = DateTimeOffset.UtcNow;
+            if (now - _lastMessageWake >= TimeSpan.FromMinutes(1))
+            {
+                _lastMessageWake = now;
+                orc.Changed();
+            }
         }
     }
 
