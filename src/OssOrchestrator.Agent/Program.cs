@@ -31,6 +31,8 @@ var commentTried = new Dictionary<string, DateTimeOffset>();
 var resumed = new HashSet<string>();
 // Ids of the commands that already woke the agent, so one that cannot be marked processed does not start pass after pass.
 var woke = new HashSet<string>();
+// The profile list as the last pass saw it, so an Agents-tab edit wakes the agent instead of waiting for the next pass.
+var profileVersions = new HashSet<string>();
 
 await log.WriteLineAsync($"orc agent started (dryRun={dryRun}, safety-net pass every {intervalSec}s, wakes on GitHub events, database = source of truth)");
 
@@ -587,7 +589,7 @@ while (true)
         await log.WriteLineAsync($"{DateTime.Now:T} pass failed: {e.Message}");
     }
 
-    await WaitForNextPassAsync(db, feed, orc, intervalSec, woke, log);
+    await WaitForNextPassAsync(db, feed, orc, intervalSec, woke, profileVersions, log);
 }
 
 // Starts the managed local agents: resumes the ones an agent restart left without a live fx session, launches one
@@ -627,7 +629,13 @@ async Task LaunchManagedAsync(ConfigDoc config)
         }
         if (byProfile.TryGetValue(profile.Id, out var existing))
         {
-            if (managed.IsLive(existing.Key)) continue;
+            if (managed.IsLive(existing.Key))
+            {
+                // Running already: an edit applies to the live session where it can (model, provider, effort, mode).
+                try { await managed.ApplyChangesAsync(profile, existing.Key); }
+                catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not apply the edits of local agent {profile.Name} to {existing.Key}: {e.Message}"); }
+                continue;
+            }
             if (dryRun) continue;
             if (!profile.Enabled)
             {
@@ -907,7 +915,7 @@ static async Task BackfillHistoryAsync(DbStore db, GitHub github, ConfigDoc conf
 
 // Waits between passes, but wakes early when a dashboard command is queued or GitHub reports a change (through the
 // webhook), so the next pass starts right away. The timeout is only a safety net for a webhook that never arrived.
-static async Task WaitForNextPassAsync(DbStore db, EventFeed feed, OrcContext orc, int seconds, ISet<string> woke, TextWriter log)
+static async Task WaitForNextPassAsync(DbStore db, EventFeed feed, OrcContext orc, int seconds, ISet<string> woke, ISet<string> profileVersions, TextWriter log)
 {
     var started = DateTime.UtcNow;
     var deadline = started.AddSeconds(seconds);
@@ -932,6 +940,20 @@ static async Task WaitForNextPassAsync(DbStore db, EventFeed feed, OrcContext or
         {
             await log.WriteLineAsync($"{DateTime.Now:T} command check failed: {e.Message}");
         }
+        // A profile edited in the Agents tab wakes the agent too, so the change applies without a restart.
+        try
+        {
+            var version = System.Text.Json.JsonSerializer.Serialize(await db.LoadAgentProfilesAsync());
+            if (profileVersions.Count == 0) profileVersions.Add(version);
+            else if (!profileVersions.Contains(version))
+            {
+                profileVersions.Clear();
+                profileVersions.Add(version);
+                await log.WriteLineAsync($"{DateTime.Now:T} local agent profiles changed. Running a pass now");
+                return;
+            }
+        }
+        catch (Exception) { /* checked again next round; the command check above reports a dead database */ }
         // At least 30s between passes: a burst of events, or events the pass itself causes, must not run a scan back to back.
         if (DateTime.UtcNow - started < TimeSpan.FromSeconds(30)) continue;
         try

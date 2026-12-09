@@ -38,7 +38,7 @@ The dashboard's Agents tab holds profiles for local agents the orchestrator star
 
 The worktree is removed when the session ends for good (its PR is merged or closed, or the issue is closed), and the branch too when the PR is finished. Parking or releasing a managed session stops its fx session but keeps the worktree for you. If the orchestrator restarts, it resumes the saved fx session; when that fails, the session is forgotten and the worktree kept. Deleting or turning off a profile stops future sessions, not one already running.
 
-The permission mode is the profile's: `full-access` (the default) lets the worker run everything without asking, like a cloud worker; `ask` would leave its questions unanswered, since nobody is at a terminal. Messages from the dashboard reach a managed session as a prompt (steered into a running turn when fx supports it), a cloud session directly, and a hand-started local session through `get_messages` as before — the message box is in every session's details.
+The permission mode is the profile's: `full-access` (the default) lets the worker run everything without asking, like a cloud worker; `ask` would leave its questions unanswered, since nobody is at a terminal. Editing a profile needs no restart: the agent notices within seconds and runs a pass, model, provider, effort and permission changes apply to a running session between turns, and working-folder or repo changes apply to its next session. Messages from the dashboard reach a managed session as a prompt (steered into a running turn when fx supports it), a cloud session directly, and a hand-started local session through `get_messages` as before — the message box is in every session's details.
 
 ## History
 

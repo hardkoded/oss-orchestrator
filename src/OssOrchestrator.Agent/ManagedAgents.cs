@@ -12,6 +12,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
 {
     private readonly Dictionary<string, AcpClient> _live = [];
     private readonly Dictionary<string, StringBuilder> _transcripts = [];
+    /// <summary>The profile each live session was started with, so edits can be applied to it instead of restarting it.</summary>
+    private readonly Dictionary<string, AgentProfileDoc> _applied = [];
     private readonly object _gate = new();
 
     /// <summary>Where the fx executable is. ORC_FX_PATH overrides the fx on the PATH.</summary>
@@ -78,7 +80,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 client = StartClient(profile, key, path);
                 await client.InitializeAsync(ct);
                 var sessionId = await client.NewSessionAsync(path, mcpUrl, ct);
-                lock (_gate) _live[key] = client;
+                lock (_gate) { _live[key] = client; _applied[key] = Clone(profile); }
                 await SaveAcpSessionIdAsync(key, sessionId);
                 client.Send(LocalWork.Prompt(settings, n, path));
                 orc.Changed();
@@ -120,6 +122,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             lock (_gate)
             {
                 _live[key] = client;
+                _applied[key] = Clone(profile);
                 // The transcript before the restart is still in the session record: keep showing it.
                 var buffer = new StringBuilder();
                 if (!string.IsNullOrEmpty(doc.Transcript)) buffer.Append(doc.Transcript);
@@ -147,10 +150,67 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         return true;
     }
 
-    /// <summary>Drops a session's remembered transcript. Nothing is kept once a session is over.</summary>
+    /// <summary>Drops a session's remembered transcript and applied profile. Nothing is kept once a session is over.</summary>
     public void Discard(string key)
     {
-        lock (_gate) _transcripts.Remove(key);
+        lock (_gate) { _transcripts.Remove(key); _applied.Remove(key); }
+    }
+
+    private static AgentProfileDoc Clone(AgentProfileDoc p) => new()
+    {
+        Id = p.Id, Name = p.Name, Pwd = p.Pwd, Repo = p.Repo, Model = p.Model,
+        Provider = p.Provider, Effort = p.Effort, PermissionMode = p.PermissionMode, Enabled = p.Enabled,
+    };
+
+    private static string ModeOf(string? mode) => mode is "ask" or "auto" or "full-access" ? mode : "full-access";
+
+    /// <summary>
+    /// Applies a profile edit to its running session: model, provider, effort and permission mode change on the
+    /// live fx session (between turns), so editing a profile needs no restart. Working folder and repo belong to
+    /// the session's worktree and claim, so they apply to its next session instead. A change that lands mid-turn
+    /// is retried on the next pass.
+    /// </summary>
+    public async Task ApplyChangesAsync(AgentProfileDoc profile, string key)
+    {
+        AcpClient? client;
+        AgentProfileDoc? applied;
+        lock (_gate)
+        {
+            _live.TryGetValue(key, out client);
+            _applied.TryGetValue(key, out applied);
+        }
+        if (client is null || client.SessionId is null || applied is null) return;
+        var appliedChanges = new List<string>();
+        var busy = false;
+        var failed = false;
+
+        async Task TryAsync(string what, Func<Task> change)
+        {
+            try { await change(); appliedChanges.Add(what); }
+            catch (AcpException e) when (e.Code == -32600) { busy = true; }
+            catch (Exception e)
+            {
+                failed = true;
+                await log.WriteLineAsync($"{DateTime.Now:T} could not apply {what} to {key}: {e.Message}");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(profile.Model) && profile.Model != applied.Model)
+            await TryAsync($"model {profile.Model}", () => client.SetConfigOptionAsync("model", profile.Model!, CancellationToken.None));
+        if (!string.IsNullOrWhiteSpace(profile.Provider) && profile.Provider != applied.Provider)
+            await TryAsync($"provider {profile.Provider}", () => client.SetConfigOptionAsync("provider", profile.Provider!, CancellationToken.None));
+        if (!string.IsNullOrWhiteSpace(profile.Effort) && profile.Effort != applied.Effort)
+            await TryAsync($"effort {profile.Effort}", () => client.SetConfigOptionAsync("effort", profile.Effort!, CancellationToken.None));
+        if (ModeOf(profile.PermissionMode) != ModeOf(applied.PermissionMode))
+            await TryAsync($"permission mode {ModeOf(profile.PermissionMode)}", () => client.SetModeAsync(ModeOf(profile.PermissionMode), CancellationToken.None));
+        if (profile.Pwd != applied.Pwd || profile.Repo != applied.Repo)
+            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: its working folder or repo changed; that applies to its next session, not {key}");
+
+        // Mid-turn failures retry next pass; anything else is recorded so a rejected change is not retried forever.
+        if (busy) return;
+        lock (_gate) _applied[key] = Clone(profile);
+        if (appliedChanges.Count > 0)
+            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: applied {string.Join(", ", appliedChanges)} to {key} without a restart");
     }
 
     /// <summary>

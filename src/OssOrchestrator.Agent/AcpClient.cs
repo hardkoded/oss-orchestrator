@@ -135,6 +135,26 @@ public sealed class AcpClient : IAsyncDisposable
         return sessionId;
     }
 
+    /// <summary>Changes one session config option (model, provider, effort, …) on the live session.</summary>
+    public async Task SetConfigOptionAsync(string configId, string value, CancellationToken ct)
+    {
+        if (SessionId is null) throw new InvalidOperationException("no session yet");
+        await RequestAsync("session/set_config_option", new JsonObject
+        {
+            ["sessionId"] = SessionId, ["configId"] = configId, ["value"] = value,
+        }, TimeSpan.FromSeconds(30), ct);
+    }
+
+    /// <summary>Changes the session's mode (ask, auto, full-access) on the live session.</summary>
+    public async Task SetModeAsync(string modeId, CancellationToken ct)
+    {
+        if (SessionId is null) throw new InvalidOperationException("no session yet");
+        await RequestAsync("session/set_mode", new JsonObject
+        {
+            ["sessionId"] = SessionId, ["modeId"] = modeId,
+        }, TimeSpan.FromSeconds(30), ct);
+    }
+
     /// <summary>Queues a text prompt. It runs at once when idle, as steering while a turn runs when supported, else after the turn.</summary>
     public void Send(string text)
     {

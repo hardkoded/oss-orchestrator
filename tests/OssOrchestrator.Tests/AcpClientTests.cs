@@ -35,6 +35,8 @@ public class AcpClientTests
         public readonly List<JsonElement> Updates = [];
         public JsonElement? NewSessionParams;
         public JsonElement? PermissionResponse;
+        public JsonElement? ConfigOptionParams;
+        public JsonElement? ModeParams;
         public bool SawSteer;
         public readonly TaskCompletionSource SawFirstPrompt = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource SawSteerPrompt = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -85,6 +87,14 @@ public class AcpClientTests
                 {
                     case "initialize":
                         await Reply(writer, id, """{"protocolVersion":1,"agentCapabilities":{"_meta":{"fx":{"steering":true}}}}""");
+                        break;
+                    case "session/set_config_option":
+                        ConfigOptionParams = parameters.Clone();
+                        await Reply(writer, id, """{}""");
+                        break;
+                    case "session/set_mode":
+                        ModeParams = parameters.Clone();
+                        await Reply(writer, id, """{}""");
                         break;
                     case "session/new":
                         NewSessionParams = parameters.Clone();
@@ -197,5 +207,12 @@ public class AcpClientTests
         await fx.UntilAsync(() => fx.PermissionResponse is not null);
         var outcome = fx.PermissionResponse!.Value.GetProperty("outcome");
         Assert.Equal("yes", outcome.GetProperty("optionId").GetString());
+
+        // A profile edit applies to the live session between turns.
+        await fx.Client.SetConfigOptionAsync("model", "openai/gpt-x", CancellationToken.None);
+        Assert.Equal("model", fx.ConfigOptionParams!.Value.GetProperty("configId").GetString());
+        Assert.Equal("openai/gpt-x", fx.ConfigOptionParams!.Value.GetProperty("value").GetString());
+        await fx.Client.SetModeAsync("auto", CancellationToken.None);
+        Assert.Equal("auto", fx.ModeParams!.Value.GetProperty("modeId").GetString());
     }
 }
