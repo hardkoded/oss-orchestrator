@@ -596,6 +596,9 @@ while (true)
 // per enabled profile that has no session, and forgets sessions whose profile was deleted or disabled while dead.
 async Task LaunchManagedAsync(ConfigDoc config)
 {
+    // A live session that went quiet with no question pending is nudged back to work by the orchestrator itself.
+    try { await managed.NudgeIdleAsync(); }
+    catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not check the managed local agents for idleness: {e.Message}"); }
     List<AgentProfileDoc> profiles;
     try { profiles = await db.LoadAgentProfilesAsync(); }
     catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read the local agent profiles: {e.Message}"); return; }

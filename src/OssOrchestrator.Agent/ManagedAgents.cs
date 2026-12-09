@@ -16,6 +16,10 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     private readonly Dictionary<string, AgentProfileDoc> _applied = [];
     /// <summary>When arriving messages last woke a pass, so the dashboard transcript stays fresh without a pass per chunk.</summary>
     private DateTimeOffset _lastMessageWake = DateTimeOffset.MinValue;
+    /// <summary>When each live session last talked, was sent a prompt or ended a turn. Idle sessions are nudged (see NudgeIdleAsync).</summary>
+    private readonly Dictionary<string, DateTimeOffset> _lastActivity = [];
+    /// <summary>How often each session was nudged since it last talked. Reset by any activity.</summary>
+    private readonly Dictionary<string, int> _idleNudges = [];
     private readonly object _gate = new();
 
     /// <summary>Where the fx executable is. ORC_FX_PATH overrides the fx on the PATH.</summary>
@@ -27,6 +31,64 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     private const string ResumePrompt =
         "The orchestrator restarted and your previous turn was interrupted. Continue working on this issue. " +
         "If you were waiting for my reply to a question, do not proceed without it: restate the question if needed and wait.";
+
+    /// <summary>Sent by the watchdog to a live session that has gone quiet with no question pending.</summary>
+    private const string IdlePrompt =
+        "You seem idle — your last turn may have been interrupted. If you were in the middle of work, continue. " +
+        "If you are waiting for my reply to a question, restate it if needed and wait. If you wait on other issues, keep checking them with get_messages. " +
+        "If your PR is ready and you wait for it to merge or close, keep polling get_messages.";
+
+    /// <summary>Whether a quiet live session should be nudged: not mid-turn, not waiting for an answer, quiet a while, not nudged to death.</summary>
+    public static bool ShouldNudgeIdle(bool busy, string? question, TimeSpan idle, int nudges) =>
+        !busy && question is null && idle >= TimeSpan.FromMinutes(5) && nudges < 3;
+
+    private void TouchActivity(string key)
+    {
+        lock (_gate)
+        {
+            _lastActivity[key] = DateTimeOffset.UtcNow;
+            _idleNudges.Remove(key);
+        }
+    }
+
+    /// <summary>
+    /// Nudges live sessions that went quiet without a question pending — an interrupted turn (a restart, an fx
+    /// hiccup) must not leave a worker idle forever waiting for a human to notice. At most three nudges per
+    /// quiet stretch; any activity resets the count.
+    /// </summary>
+    public async Task NudgeIdleAsync()
+    {
+        List<string> keys;
+        lock (_gate) keys = _live.Keys.ToList();
+        if (keys.Count == 0) return;
+        var questions = new Dictionary<string, string?>();
+        await orc.Local.WaitAsync();
+        try
+        {
+            var local = await orc.Store.LoadLocalAsync();
+            foreach (var key in keys) questions[key] = local.Sessions.GetValueOrDefault(key)?.Question;
+        }
+        finally { orc.Local.Release(); }
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var key in keys)
+        {
+            AcpClient? client;
+            DateTimeOffset last;
+            int nudges;
+            lock (_gate)
+            {
+                if (!_live.TryGetValue(key, out client)) continue;
+                last = _lastActivity.GetValueOrDefault(key, now);
+                nudges = _idleNudges.GetValueOrDefault(key);
+            }
+            if (!ShouldNudgeIdle(client.Busy, questions[key], now - last, nudges)) continue;
+            lock (_gate) { _idleNudges[key] = nudges + 1; _lastActivity[key] = now; }
+            client.Send(IdlePrompt);
+            await log.WriteLineAsync($"{DateTime.Now:T} {key} has been idle with no question pending; nudged it to continue");
+            orc.Changed();
+        }
+    }
 
     public bool IsLive(string key)
     {
@@ -90,6 +152,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 lock (_gate) { _live[key] = client; _applied[key] = Clone(profile); }
                 await SaveAcpSessionIdAsync(key, sessionId);
                 client.Send(LocalWork.Prompt(settings, n, path));
+                TouchActivity(key);
                 orc.Changed();
                 await log.WriteLineAsync($"{DateTime.Now:T} started managed local agent {profile.Name} on {settings.Repo}#{n} in {path} (acp session {sessionId})");
             }
@@ -137,6 +200,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             }
             // The turn that was running when the old process died does not restart by itself, so say what happened.
             client.Send(ResumePrompt);
+            TouchActivity(key);
             orc.Changed();
             await log.WriteLineAsync($"{DateTime.Now:T} resumed managed local agent {profile.Name} on {key}");
         }
@@ -156,13 +220,14 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         lock (_gate) _live.TryGetValue(key, out client);
         if (client is null || client.SessionId is null) return null;
         client.Send(text);
+        TouchActivity(key);
         return true;
     }
 
     /// <summary>Drops a session's remembered transcript and applied profile. Nothing is kept once a session is over.</summary>
     public void Discard(string key)
     {
-        lock (_gate) { _transcripts.Remove(key); _applied.Remove(key); }
+        lock (_gate) { _transcripts.Remove(key); _applied.Remove(key); _lastActivity.Remove(key); _idleNudges.Remove(key); }
     }
 
     private static AgentProfileDoc Clone(AgentProfileDoc p) => new()
@@ -286,7 +351,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             worktree,
             update => AppendUpdate(key, update),
             error => { _ = log.WriteLineAsync($"{DateTime.Now:T} managed {key}: {error}"); orc.Changed(); },
-            () => orc.Changed());
+            () => { TouchActivity(key); orc.Changed(); });
 
     private void AppendUpdate(string key, JsonElement parameters)
     {
@@ -297,6 +362,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             if (!_transcripts.TryGetValue(key, out var buffer)) buffer = _transcripts[key] = new StringBuilder();
             buffer.Append(text);
             if (buffer.Length > TranscriptCap) buffer.Remove(0, buffer.Length - TranscriptCap);
+            _lastActivity[key] = DateTimeOffset.UtcNow;
+            _idleNudges.Remove(key);
             // Wake a pass at most once a minute while messages arrive, so the dashboard shows them promptly;
             // the pass is what flushes transcripts into the state the dashboard reads.
             var now = DateTimeOffset.UtcNow;

@@ -53,6 +53,15 @@ public class ManagedAgentsTests
         finally { Directory.Delete(home, recursive: true); }
     }
 
+    [Theory]
+    [InlineData(false, null, 10, 0, true)]
+    [InlineData(true, null, 10, 0, false)]
+    [InlineData(false, "Which one?", 10, 0, false)]
+    [InlineData(false, null, 4, 0, false)]
+    [InlineData(false, null, 10, 3, false)]
+    public void The_idle_watchdog_only_nudges_quiet_sessions_with_no_question_pending(bool busy, string? question, int idleMinutes, int nudges, bool expected) =>
+        Assert.Equal(expected, ManagedAgents.ShouldNudgeIdle(busy, question, TimeSpan.FromMinutes(idleMinutes), nudges));
+
     [Fact]
     public void Worktree_paths_and_branches_are_named_by_repo_and_issue()
     {
