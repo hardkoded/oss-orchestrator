@@ -97,6 +97,15 @@
         if (busy) busy.open = !phone.matches || busyOpen;
         filter();
         times();
+        stickTranscripts();
+    }
+
+    // A transcript opens at its newest lines, at the bottom, like fx in a terminal. Scrolling up to read
+    // history sets data-follow="0" (see the scroll listener), and render leaves the position alone then.
+    function stickTranscripts() {
+        all(".transcript").forEach(function (el) {
+            if (el.dataset.follow !== "0") el.scrollTop = el.scrollHeight;
+        });
     }
 
     // A history chart shows the values nearest to the pointer. The chart is looked up by position each time, so the
@@ -243,6 +252,12 @@
         history.replaceState(null, "", link.getAttribute("href"));
         render();
     });
+
+    document.addEventListener("scroll", function (e) {
+        var el = e.target;
+        if (!el.classList || !el.classList.contains("transcript")) return;
+        el.dataset.follow = el.scrollTop + el.clientHeight >= el.scrollHeight - 4 ? "1" : "0";
+    }, true);
 
     document.addEventListener("submit", async function (e) {
         if (e.target.id !== "act") return;
