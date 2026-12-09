@@ -23,6 +23,11 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
 
     private const int TranscriptCap = 12000;
 
+    /// <summary>Sent after a resume: the interrupted turn is not continued by fx on its own.</summary>
+    private const string ResumePrompt =
+        "The orchestrator restarted and your previous turn was interrupted. Continue working on this issue. " +
+        "If you were waiting for my reply to a question, do not proceed without it: restate the question if needed and wait.";
+
     public bool IsLive(string key)
     {
         lock (_gate) return _live.ContainsKey(key);
@@ -130,6 +135,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 if (!string.IsNullOrEmpty(doc.Transcript)) buffer.Append(doc.Transcript);
                 _transcripts[key] = buffer;
             }
+            // The turn that was running when the old process died does not restart by itself, so say what happened.
+            client.Send(ResumePrompt);
             orc.Changed();
             await log.WriteLineAsync($"{DateTime.Now:T} resumed managed local agent {profile.Name} on {key}");
         }
