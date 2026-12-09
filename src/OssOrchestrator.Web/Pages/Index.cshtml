@@ -563,8 +563,9 @@
                         <pre class="transcript" data-filter="assistant">
                             @foreach (var line in s.Transcript.Split('\n'))
                             {
-                                var kind = line.Trim().Length == 0 ? "empty" : line.StartsWith("· call_") ? "legacy" : line.StartsWith("· ") ? "tool" : line.StartsWith("> ") ? "user" : "assistant";
-                                <div class="txline" data-kind="@kind">@(line.Length == 0 ? "\u00A0" : line)</div>
+                                if (line.Trim().Length == 0) { continue; }
+                                var kind = line.StartsWith("· call_") ? "legacy" : line.StartsWith("· ") ? "tool" : line.StartsWith("> ") ? "user" : "assistant";
+                                <div class="txline" data-kind="@kind">@line</div>
                             }
                         </pre>
                     }
