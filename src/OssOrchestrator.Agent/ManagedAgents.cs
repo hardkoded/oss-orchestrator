@@ -4,9 +4,10 @@ using System.Text.Json;
 namespace OssOrchestrator.Agent;
 
 /// <summary>
-/// The local agents the orchestrator runs itself: one fx ACP session per enabled profile, each claiming the next
-/// free issue of its repo and working in its own worktree. Sessions are started and resumed by the passes, can be
-/// sent messages while they run, and their worktrees are removed when the session ends for good.
+/// The local agents the orchestrator runs itself: up to the profile's live-session limit of fx ACP sessions per
+/// enabled profile, each claiming the next free issue of its repo and working in its own worktree. Sessions are
+/// started and resumed by the passes, can be sent messages while they run, and their worktrees are removed when
+/// the session ends for good.
 /// </summary>
 public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log)
 {
@@ -107,10 +108,12 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
 
     /// <summary>
     /// Claims the next free issue for the profile, creates its worktree and starts its fx session with the worker
-    /// prompt. Does nothing when the profile already has a session. A failed launch claims nothing: the session
-    /// record, the in-progress label and the worktree are rolled back.
+    /// prompt. Does nothing (and returns false) when the profile already runs its live-session limit of sessions,
+    /// no issue is free, or the launch fails; a failed launch claims nothing: the session record, the in-progress
+    /// label and the worktree are rolled back. True only when a session actually started, so the caller can fill
+    /// the profile's remaining slots one launch at a time and stop at the first failure.
     /// </summary>
-    public async Task LaunchAsync(AgentProfileDoc profile, RepoDoc settings, CancellationToken ct)
+    public async Task<bool> LaunchAsync(AgentProfileDoc profile, RepoDoc settings, CancellationToken ct)
     {
         await orc.Claims.WaitAsync(ct);
         try
@@ -121,7 +124,9 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             try
             {
                 var local = await orc.Store.LoadLocalAsync();
-                if (local.Sessions.Values.Any(s => s.Managed && s.ProfileId == profile.Id)) return;
+                // The saved sessions are the count that matters, re-read here under the claim lock: a slot freed
+                // or taken since the caller looked is seen, and the limit is never passed.
+                if (local.Sessions.Values.Count(s => s.Managed && s.ProfileId == profile.Id) >= profile.LiveLimit) return false;
                 if (target.IsRemote)
                     usedPorts = local.Sessions.Values
                         .Where(s => s.Managed && s.Host == target.Host && s.McpPort is int)
@@ -137,7 +142,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 if (!preOk)
                 {
                     await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {preError}; not claiming an issue");
-                    return;
+                    return false;
                 }
             }
             var remotePort = target.IsRemote ? NextFreePort(usedPorts) : (int?)null;
@@ -157,7 +162,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             if (claimed is not int n)
             {
                 await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: no free issue in {settings.Repo}");
-                return;
+                return false;
             }
             var key = LocalDoc.Key(settings.Repo, n);
             var path = GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, n);
@@ -166,7 +171,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             {
                 await RollbackAsync(settings, n, key);
                 await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: could not create the worktree for {settings.Repo}#{n}: {error}");
-                return;
+                return false;
             }
             AcpClient? client = null;
             try
@@ -182,6 +187,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 TouchActivity(key);
                 orc.Changed();
                 await log.WriteLineAsync($"{DateTime.Now:T} started managed local agent {profile.Name} on {settings.Repo}#{n} in {target.Describe(path)} (acp session {sessionId})");
+                return true;
             }
             catch (Exception e)
             {
@@ -190,6 +196,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 await GitWorktree.RemoveAsync(target, path, n, deleteBranch: true, ct);
                 await RollbackAsync(settings, n, key);
                 await log.WriteLineAsync($"{DateTime.Now:T} could not start managed local agent {profile.Name} on {settings.Repo}#{n}: {e.Message}");
+                return false;
             }
         }
         finally { orc.Claims.Release(); }
@@ -304,7 +311,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     {
         Id = p.Id, Name = p.Name, Pwd = p.Pwd, Repo = p.Repo, Model = p.Model,
         Provider = p.Provider, Effort = p.Effort, PermissionMode = p.PermissionMode, Enabled = p.Enabled,
-        Host = p.Host, RepoFolder = p.RepoFolder,
+        Host = p.Host, RepoFolder = p.RepoFolder, MaxLiveSessions = p.MaxLiveSessions,
     };
 
     private static string ModeOf(string? mode) => mode is "ask" or "auto" or "full-access" ? mode : "full-access";

@@ -58,6 +58,12 @@ public static class Webhooks
         if (!payload.TryGetProperty("repository", out var repository)
             || repository.GetProperty("full_name").GetString() is not { Length: > 0 } repo) return null;
         var action = payload.TryGetProperty("action", out var a) ? a.GetString() : null;
+        // A merge moves the default branch, which can conflict other open PRs. The agent sweeps for conflicts on that wake,
+        // so it needs to tell a merge from a PR closed unmerged.
+        var merged = eventName == "pull_request" && action == "closed"
+            && payload.TryGetProperty("pull_request", out var pullRequest)
+            && pullRequest.TryGetProperty("merged", out var mergedFlag)
+            && mergedFlag.ValueKind == JsonValueKind.True;
 
         int? number = null;
         switch (eventName)
@@ -85,6 +91,6 @@ public static class Webhooks
             default:
                 return null;
         }
-        return new EventDoc { Id = delivery, Repo = repo, Type = eventName, Action = action, Number = number, At = DateTimeOffset.UtcNow };
+        return new EventDoc { Id = delivery, Repo = repo, Type = eventName, Action = action, Number = number, Merged = merged, At = DateTimeOffset.UtcNow };
     }
 }

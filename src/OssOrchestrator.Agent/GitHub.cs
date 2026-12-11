@@ -51,6 +51,33 @@ public static class PrStatus
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 }
 
+/// <summary>
+/// What a pass does with a session's PR after a sweep of the repo's open PRs. A merge (or any push to the default
+/// branch) moves the base, and GitHub answers UNKNOWN for the other PRs until it has recomputed them, so UNKNOWN
+/// says nothing: it must neither be reported as a conflict nor make the agent forget it already told the worker.
+/// </summary>
+public static class ConflictSweep
+{
+    /// <summary>True while GitHub has not recomputed whether the PR merges after the base branch moved.</summary>
+    public static bool AwaitingMergeable(PrInfo pr) => pr.Mergeable == "UNKNOWN";
+
+    /// <summary>
+    /// True when the worker should be told now: the PR is conflicted, or failed with every check finished, and the
+    /// same PR was not already reported with the same status within <paramref name="every"/>.
+    /// </summary>
+    public static bool ShouldNotify(PrInfo? pr, NudgeEntry? last, DateTimeOffset now, TimeSpan every) =>
+        pr is not null && pr.Status is ("failed" or "conflicted")
+        && !(pr.Status == "failed" && pr.ChecksRunning)
+        && !(last is not null && last.Pr == pr.Number && last.Status == pr.Status && now - last.At < every);
+
+    /// <summary>
+    /// True when a remembered report should be dropped: the PR is known to be neither failed nor conflicted. A PR
+    /// whose mergeable is still UNKNOWN (or whose failed checks are still running) keeps its memory.
+    /// </summary>
+    public static bool ShouldForget(PrInfo pr) =>
+        !AwaitingMergeable(pr) && pr.Status is not ("failed" or "conflicted");
+}
+
 /// <summary>Reads issues and PRs through the gh CLI (the user's own login, nothing stored here).</summary>
 public sealed class GitHub
 {
@@ -117,21 +144,30 @@ public sealed class GitHub
         var json = await RunAsync(folder, ct, "pr", "list", "--state", "open", "--limit", "50",
             "--json", "number,url,headRefName,isDraft,mergeable,statusCheckRollup,body,closingIssuesReferences");
         using var doc = JsonDocument.Parse(json);
-        return doc.RootElement.EnumerateArray()
-            .Select(e =>
-            {
-                var mergeable = e.GetProperty("mergeable").GetString() ?? "UNKNOWN";
-                return new PrInfo(
-                    e.GetProperty("number").GetInt32(),
-                    e.GetProperty("url").GetString() ?? "",
-                    IssueOf(e),
-                    e.GetProperty("isDraft").GetBoolean(),
-                    mergeable,
-                    PrStatus.From(mergeable, e.GetProperty("statusCheckRollup").Clone()),
-                    e.TryGetProperty("body", out var body) ? body.GetString() ?? "" : "",
-                    PrStatus.AnyRunning(e.GetProperty("statusCheckRollup")));
-            })
-            .ToList();
+        return doc.RootElement.EnumerateArray().Select(ParsePr).ToList();
+    }
+
+    /// <summary>One PR by number, read again. The conflict sweep re-reads PRs whose mergeable is still UNKNOWN after a merge.</summary>
+    public async Task<PrInfo> PrAsync(string folder, int number, CancellationToken ct)
+    {
+        var json = await RunAsync(folder, ct, "pr", "view", number.ToString(),
+            "--json", "number,url,headRefName,isDraft,mergeable,statusCheckRollup,body,closingIssuesReferences");
+        using var doc = JsonDocument.Parse(json);
+        return ParsePr(doc.RootElement);
+    }
+
+    private static PrInfo ParsePr(JsonElement e)
+    {
+        var mergeable = e.GetProperty("mergeable").GetString() ?? "UNKNOWN";
+        return new PrInfo(
+            e.GetProperty("number").GetInt32(),
+            e.GetProperty("url").GetString() ?? "",
+            IssueOf(e),
+            e.GetProperty("isDraft").GetBoolean(),
+            mergeable,
+            PrStatus.From(mergeable, e.GetProperty("statusCheckRollup").Clone()),
+            e.TryGetProperty("body", out var body) ? body.GetString() ?? "" : "",
+            PrStatus.AnyRunning(e.GetProperty("statusCheckRollup")));
     }
 
     /// <summary>Every open issue that carries the in-progress label, not limited to the dashboard's list.</summary>

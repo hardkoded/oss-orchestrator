@@ -137,6 +137,15 @@ public class ManagedAgentsTests
         Assert.Equal("/local/e2e-dotnet", local.RepoFolder);
     }
 
+    [Theory]
+    [InlineData(0, 1)]    // a profile saved before the count existed: one live session, as before
+    [InlineData(-2, 1)]
+    [InlineData(1, 1)]
+    [InlineData(4, 4)]
+    [InlineData(99, 10)]
+    public void The_live_session_limit_is_the_count_clamped_to_1_to_10(int count, int expected) =>
+        Assert.Equal(expected, new AgentProfileDoc { MaxLiveSessions = count }.LiveLimit);
+
     [Fact]
     public void Shell_values_are_single_quoted_for_the_remote_shell()
     {

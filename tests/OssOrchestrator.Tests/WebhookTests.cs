@@ -40,7 +40,14 @@ public class WebhookTests(WebApplicationFactory<Program> factory) : IClassFixtur
         var e = Webhooks.ToEvent("d-2", "pull_request",
             Json("""{"action":"closed","pull_request":{"number":12,"merged":true},"repository":{"full_name":"a/b"}}"""));
         Assert.Equal(12, e?.Number);
+        Assert.True(e?.Merged);
     }
+
+    [Theory]
+    [InlineData("""{"action":"closed","pull_request":{"number":12,"merged":false},"repository":{"full_name":"a/b"}}""")]
+    [InlineData("""{"action":"opened","pull_request":{"number":12,"merged":true},"repository":{"full_name":"a/b"}}""")]
+    public void Only_a_merged_close_is_flagged_merged(string payload) =>
+        Assert.False(Webhooks.ToEvent("d-2m", "pull_request", Json(payload))?.Merged);
 
     [Fact]
     public void Push_counts_only_on_the_default_branch()

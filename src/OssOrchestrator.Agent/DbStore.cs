@@ -117,6 +117,8 @@ public sealed class EventDoc
     public string Type { get; set; } = "";
     public string? Action { get; set; }
     public int? Number { get; set; }
+    /// <summary>True for a pull_request "closed" event whose PR was merged (not closed unmerged). The agent sweeps the repo's PRs for conflicts on that wake.</summary>
+    public bool Merged { get; set; }
 
     /// <summary>"owner/repo type action #number", for the log.</summary>
     public override string ToString() =>
@@ -176,7 +178,8 @@ public sealed class SessionStatus
 
 /// <summary>
 /// One local agent the orchestrator runs itself, created from the dashboard's Agents tab. The agent reads these
-/// documents (ids "agent-…") and keeps one fx ACP session per enabled profile. Mirrored in the web project.
+/// documents (ids "agent-…") and keeps up to <see cref="LiveLimit"/> fx ACP sessions per enabled profile.
+/// Mirrored in the web project.
 /// </summary>
 public sealed class AgentProfileDoc
 {
@@ -198,6 +201,12 @@ public sealed class AgentProfileDoc
     /// <summary>ask, auto or full-access. Empty means full-access.</summary>
     public string? PermissionMode { get; set; }
     public bool Enabled { get; set; } = true;
+    /// <summary>How many fx sessions this profile may run at once, each on its own issue and worktree.
+    /// Profiles saved before this existed have no value (0), which <see cref="LiveLimit"/> reads as 1.</summary>
+    public int MaxLiveSessions { get; set; } = 1;
+
+    /// <summary>The live-session limit to enforce: the profile's count clamped to 1–10, so 1 for older profiles.</summary>
+    public int LiveLimit => Math.Clamp(MaxLiveSessions, 1, 10);
 }
 
 public sealed class RepoIssues

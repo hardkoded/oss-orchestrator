@@ -101,7 +101,7 @@ public sealed class IndexModel(OrcDb db, IMemoryCache cache) : PageModel
 
     /// <summary>Creates, edits or deletes one local agent profile. Profiles live in the database; the agent reads them each pass.</summary>
     public async Task<IActionResult> OnPostAgentAsync(string? id, string? name, string? pwd, string? model, string? provider,
-        string? effort, string? permission, string? repo, bool? enabled, string? delete, string? host, string? repofolder)
+        string? effort, string? permission, string? repo, bool? enabled, string? delete, string? host, string? repofolder, int? maxlive)
     {
         try
         {
@@ -124,6 +124,7 @@ public sealed class IndexModel(OrcDb db, IMemoryCache cache) : PageModel
                 Host = host ?? "",
                 RepoFolder = repofolder ?? "",
                 Enabled = enabled ?? false,
+                MaxLiveSessions = maxlive ?? 1,
             };
             TempData["Message"] = AgentProfileDoc.Validate(profile) is { } error
                 ? error
@@ -138,7 +139,7 @@ public sealed class IndexModel(OrcDb db, IMemoryCache cache) : PageModel
         async Task<string> SaveAsync(AgentProfileDoc saved)
         {
             await db.PutAgentProfileAsync(saved);
-            return $"{(saved.Enabled ? "Saved" : "Saved (off)")}: {saved.Name} claims {saved.Repo} in worktrees under {saved.Pwd}" +
+            return $"{(saved.Enabled ? "Saved" : "Saved (off)")}: {saved.Name} runs up to {saved.MaxLiveSessions} live {(saved.MaxLiveSessions == 1 ? "session" : "sessions")} claiming {saved.Repo} in worktrees under {saved.Pwd}" +
                 (string.IsNullOrWhiteSpace(saved.Host) ? "." : $" on {saved.Host} (repo folder {saved.RepoFolder}).");
         }
     }

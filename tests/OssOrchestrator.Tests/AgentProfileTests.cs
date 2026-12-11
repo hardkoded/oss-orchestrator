@@ -37,6 +37,30 @@ public class AgentProfileTests
         Assert.NotNull(AgentProfileDoc.Validate(profile));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(10)]
+    public void A_live_session_count_between_1_and_10_is_accepted(int live)
+    {
+        var profile = Profile();
+        profile.MaxLiveSessions = live;
+
+        Assert.Null(AgentProfileDoc.Validate(profile));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(11)]
+    public void A_live_session_count_outside_1_to_10_is_rejected(int live)
+    {
+        var profile = Profile();
+        profile.MaxLiveSessions = live;
+
+        Assert.NotNull(AgentProfileDoc.Validate(profile));
+    }
+
     [Fact]
     public void A_remote_profile_needs_an_ssh_host_and_posix_folders_on_it()
     {

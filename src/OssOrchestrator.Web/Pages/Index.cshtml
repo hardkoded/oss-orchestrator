@@ -99,6 +99,7 @@
                 }
             </select>
         </label>
+        <label>Live sessions at once <input type="number" name="maxlive" min="1" max="10" required value="@(p?.MaxLiveSessions is > 0 ? p.MaxLiveSessions : 1)" /></label>
         <label class="check"><input type="checkbox" name="enabled" value="true" checked="@(p?.Enabled ?? true)" /> Enabled — claim work on its own</label>
         @if (p is not null) { <input type="hidden" name="id" value="@p.Id" /> }
     }
@@ -509,7 +510,7 @@
             </div>
 
             <div class="pane" data-pane="agents">
-                <p class="sub">Local agents the orchestrator runs itself with fx over ACP, one session per agent. An enabled agent claims the next free issue of its repo, works in its own worktree under the working folder, and the worktree is removed when the session ends. Pause the repo to stop it claiming; turn it off here to stop future sessions. Set a host — an SSH destination from the agent machine's ~/.ssh/config — to run the agent on another machine; the repo must be cloned there at the repo folder, with fx signed in.</p>
+                <p class="sub">Local agents the orchestrator runs itself with fx over ACP. An enabled agent runs up to its live-session count of sessions at once (1 by default, at most 10): each claims the next free issue of its repo and works in its own worktree under the working folder, removed when the session ends. Lowering the count starts nothing new — running sessions keep working until they end. Pause the repo to stop it claiming; turn it off here to stop future sessions. Set a host — an SSH destination from the agent machine's ~/.ssh/config — to run the agent on another machine; the repo must be cloned there at the repo folder, with fx signed in.</p>
                 @if (!string.IsNullOrEmpty(Model.ProfilesError)) { <p class="banner bad">@Model.ProfilesError</p> }
                 <form method="post" asp-page-handler="Agent" class="agentform">
                     <h3>New local agent</h3>
@@ -518,13 +519,13 @@
                 </form>
                 @foreach (var p in Model.Profiles)
                 {
-                    var running = board.All.FirstOrDefault(n => n.Session.ProfileId == p.Id);
+                    var running = board.All.Where(n => n.Session.ProfileId == p.Id).ToList();
                     <article class="card agentcard">
                         <h3>@p.Name <span class="chip">@(p.Enabled ? "on" : "off")</span></h3>
-                        <p class="sub">@Short(p.Repo) · worktrees in <code>@p.Pwd</code> · @(p.Model ?? "fx default model") · @p.PermissionMode</p>
-                        @if (running is not null)
+                        <p class="sub">@Short(p.Repo) · worktrees in <code>@p.Pwd</code> · @(p.Model ?? "fx default model") · @p.PermissionMode · up to @(p.MaxLiveSessions is > 0 ? p.MaxLiveSessions : 1) live @(p.MaxLiveSessions == 1 ? "session" : "sessions")</p>
+                        @if (running.Count > 0)
                         {
-                            <p class="sub">Working on <a href="#sessions/@Key(running.Session)">#@running.Session.Issue @running.Session.Title</a></p>
+                            <p class="sub">@running.Count of @(p.MaxLiveSessions is > 0 ? p.MaxLiveSessions : 1) live: @foreach (var n in running) { <a href="#sessions/@Key(n.Session)">#@n.Session.Issue @n.Session.Title</a> <text>·</text> }</p>
                         }
                         else { <p class="sub">No session right now.</p> }
                         <form method="post" asp-page-handler="Agent" class="agentform">

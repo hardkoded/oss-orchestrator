@@ -102,7 +102,8 @@ public sealed class SessionStatus
 
 /// <summary>
 /// One local agent the orchestrator runs itself, managed from the dashboard's Agents tab. The agent reads these
-/// documents (ids "agent-…") and keeps one fx ACP session per enabled profile. Mirrored in the agent project.
+/// documents (ids "agent-…") and keeps up to <see cref="MaxLiveSessions"/> fx ACP sessions per enabled profile.
+/// Mirrored in the agent project.
 /// </summary>
 public sealed class AgentProfileDoc
 {
@@ -124,6 +125,9 @@ public sealed class AgentProfileDoc
     /// <summary>ask, auto or full-access.</summary>
     public string PermissionMode { get; set; } = "full-access";
     public bool Enabled { get; set; } = true;
+    /// <summary>How many fx sessions this profile may run at once, each on its own issue and worktree.
+    /// Profiles saved before this existed have no value (0), which the agent reads as 1.</summary>
+    public int MaxLiveSessions { get; set; } = 1;
 
     /// <summary>Trims the form's values and checks them. Null when the profile can be saved.</summary>
     public static string? Validate(AgentProfileDoc profile)
@@ -154,6 +158,7 @@ public sealed class AgentProfileDoc
         }
         if (!profile.Repo.Contains('/')) return "The repo must look like owner/name.";
         if (profile.PermissionMode is not ("ask" or "auto" or "full-access")) return "Permission mode must be ask, auto or full-access.";
+        if (profile.MaxLiveSessions is < 1 or > 10) return "Live sessions must be between 1 and 10.";
         return null;
 
         static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
@@ -210,6 +215,8 @@ public sealed class EventDoc
     public string Type { get; set; } = "";
     public string? Action { get; set; }
     public int? Number { get; set; }
+    /// <summary>True for a pull_request "closed" event whose PR was merged (not closed unmerged). The agent sweeps the repo's PRs for conflicts on that wake.</summary>
+    public bool Merged { get; set; }
     public DateTimeOffset At { get; set; }
     public int Ttl { get; set; } = 7 * 24 * 60 * 60;
 }

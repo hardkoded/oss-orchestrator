@@ -25,6 +25,10 @@ var feed = new EventFeed(db, log);
 try { await feed.StartAsync(); }
 catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} event feed not available yet: {e.Message}"); }
 var nudgeEvery = TimeSpan.FromMinutes(30);
+// Repos whose PRs were still UNKNOWN at the last conflict sweep, so the next pass sweeps them again.
+var conflictSweepPending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+// The GitHub events that woke this pass, so a merged PR triggers a conflict sweep of its repo (see below).
+IReadOnlyList<EventDoc> wakeEvents = [];
 // "repo#issue" -> when a comment message last failed to reach its session, so an unreachable one is retried after nudgeEvery, not every pass.
 var commentTried = new Dictionary<string, DateTimeOffset>();
 // "repo#issue" of workers already told their blockers are done, whose waiting-on label could not be removed yet. They are not told twice.
@@ -412,19 +416,69 @@ while (true)
             finally { if (!dryRun) orc.Claims.Release(); }
         }
 
+        // A merge moved the base branch of its repo (a push to it may be the only signal), which can conflict PRs that
+        // were green. GitHub answers UNKNOWN for those PRs until it recomputes them, and the pass a merge wakes runs
+        // too early to see the conflict, so sweep the repo's open PRs of tracked sessions and re-ask until GitHub
+        // answers. The message itself is sent by the loop below, like any other pass's: a PR found conflicted here is
+        // told about once per PR and status per nudgeEvery, as before.
+        conflictSweepPending.IntersectWith(config.Repos.Select(r => r.Repo));
+        var sweepRepos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in wakeEvents.Where(e => e.Merged || e.Type == "push"))
+            if (sweepRepos.Add(e.Repo))
+                await log.WriteLineAsync($"{DateTime.Now:T} conflict sweep of {e.Repo}: its base branch moved (merge or push), checking its open PRs");
+        sweepRepos.UnionWith(conflictSweepPending);
+        foreach (var repoName in sweepRepos)
+        {
+            if (!prs.TryGetValue(repoName, out var repoPrs)) continue;   // the list failed: forget nothing, sweep on a later pass
+            var folder = config.Repos.FirstOrDefault(r => r.Repo == repoName)?.Folder;
+            if (folder is null) { conflictSweepPending.Remove(repoName); continue; }
+            var tracked = shown.Where(s => s.Repo == repoName).Select(s => s.Issue).ToHashSet();
+            var unknown = repoPrs.Where(p => ConflictSweep.AwaitingMergeable(p) && p.Issue is int i && tracked.Contains(i)).ToList();
+            // GitHub usually recomputes within a minute of the merge; ask a few times, then retry on the next pass.
+            for (var attempt = 0; unknown.Count > 0 && attempt < 6; attempt++)
+            {
+                await log.WriteLineAsync($"{DateTime.Now:T} conflict sweep of {repoName}: waiting for GitHub to recompute {(string.Join(", ", unknown.Select(p => $"PR #{p.Number}")))}, asking again");
+                await Task.Delay(TimeSpan.FromSeconds(10));
+                var fresh = repoPrs.ToList();
+                foreach (var stale in unknown)
+                {
+                    try
+                    {
+                        var current = await github.PrAsync(folder, stale.Number, CancellationToken.None);
+                        var at = fresh.FindIndex(p => p.Number == current.Number);
+                        if (at >= 0) fresh[at] = current;
+                    }
+                    catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} conflict sweep of {repoName}: could not re-read PR #{stale.Number}: {e.Message}"); }
+                }
+                repoPrs = fresh;
+                prs[repoName] = fresh;
+                unknown = fresh.Where(p => ConflictSweep.AwaitingMergeable(p) && p.Issue is int i && tracked.Contains(i)).ToList();
+            }
+            foreach (var pr in repoPrs.Where(p => p.Status == "conflicted" && p.Issue is int i && tracked.Contains(i)))
+                await log.WriteLineAsync($"{DateTime.Now:T} conflict sweep of {repoName}: PR #{pr.Number} (issue #{pr.Issue}) is conflicted after the merge");
+            if (unknown.Count > 0)
+            {
+                conflictSweepPending.Add(repoName);
+                await log.WriteLineAsync($"{DateTime.Now:T} conflict sweep of {repoName}: GitHub still has not answered for {(string.Join(", ", unknown.Select(p => $"PR #{p.Number}")))}, will sweep again next pass");
+            }
+            else conflictSweepPending.Remove(repoName);
+        }
+
         // A worker on a PR that is red or conflicted is told so, by a message to its cloud session.
         foreach (var sess in shown)
         {
             var nudgeKey = $"{sess.Repo}#{sess.Issue}";
-            var pr = prs.GetValueOrDefault(sess.Repo)?.FirstOrDefault(p => p.Issue == sess.Issue);
+            // A repo whose PR list failed to load says nothing about its PRs: keep what is remembered.
+            if (!prs.TryGetValue(sess.Repo, out var repoPrs)) continue;
+            var pr = repoPrs.FirstOrDefault(p => p.Issue == sess.Issue);
             // A red build waits until every check has finished, so the worker gets one message with the whole result.
-            if (pr is null || pr.Status is not ("failed" or "conflicted") || (pr.Status == "failed" && pr.ChecksRunning))
+            // A PR whose mergeable is still UNKNOWN keeps its memory: the sweep above (or the next pass) settles it.
+            if (!ConflictSweep.ShouldNotify(pr, nudged.GetValueOrDefault(nudgeKey), DateTimeOffset.UtcNow, nudgeEvery))
             {
-                nudged.Remove(nudgeKey);
+                if (pr is null || ConflictSweep.ShouldForget(pr)) nudged.Remove(nudgeKey);
                 continue;
             }
-            if (nudged.TryGetValue(nudgeKey, out var last) && last.Pr == pr.Number && last.Status == pr.Status
-                && DateTimeOffset.UtcNow - last.At < nudgeEvery) continue;
+            if (pr is null) continue;   // unreachable: notifying needs a PR
             var text = pr.Status == "conflicted"
                 ? $"PR #{pr.Number} has merge conflicts. Resolve them and push."
                 : $"The build is red on PR #{pr.Number}. Fix the failing checks and push.";
@@ -590,11 +644,13 @@ while (true)
         await log.WriteLineAsync($"{DateTime.Now:T} pass failed: {e.Message}");
     }
 
-    await WaitForNextPassAsync(db, feed, orc, intervalSec, woke, profileVersions, log);
+    wakeEvents = await WaitForNextPassAsync(db, feed, orc, intervalSec, woke, profileVersions, log);
 }
 
-// Starts the managed local agents: resumes the ones an agent restart left without a live fx session, launches one
-// per enabled profile that has no session, and forgets sessions whose profile was deleted or disabled while dead.
+// Starts the managed local agents: resumes the ones an agent restart left without a live fx session, launches
+// sessions until each enabled profile runs its live-session limit (1 by default), and forgets sessions whose
+// profile was deleted or disabled while dead. Lowering a profile's limit starts nothing new; running sessions
+// keep working until they end.
 async Task LaunchManagedAsync(ConfigDoc config)
 {
     // A live session that went quiet with no question pending is nudged back to work by the orchestrator itself.
@@ -604,18 +660,21 @@ async Task LaunchManagedAsync(ConfigDoc config)
     try { profiles = await db.LoadAgentProfilesAsync(); }
     catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read the local agent profiles: {e.Message}"); return; }
     if (profiles.Count == 0) return;
-    var byProfile = new Dictionary<string, (string Key, CloudDoc Doc)>();
+    var byProfile = new Dictionary<string, List<(string Key, CloudDoc Doc)>>();
     await orc.Local.WaitAsync();
     try
     {
         var local = await db.LoadLocalAsync();
         foreach (var (key, doc) in local.Sessions.Where(kv => kv.Value.Managed && kv.Value.ProfileId is not null))
-            byProfile[doc.ProfileId!] = (key, doc);
+        {
+            if (!byProfile.TryGetValue(doc.ProfileId!, out var owned)) byProfile[doc.ProfileId!] = owned = [];
+            owned.Add((key, doc));
+        }
     }
     finally { orc.Local.Release(); }
 
     // A session whose profile is gone (deleted in the dashboard) and has no live connection ends here; its worktree stays.
-    foreach (var (profileId, (key, doc)) in byProfile.Where(kv => profiles.All(p => p.Id != kv.Key)))
+    foreach (var (key, doc) in byProfile.Where(kv => profiles.All(p => p.Id != kv.Key)).SelectMany(kv => kv.Value))
     {
         if (managed.IsLive(key)) continue;
         managed.Discard(key);
@@ -631,35 +690,45 @@ async Task LaunchManagedAsync(ConfigDoc config)
             await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: unknown repo {profile.Repo}");
             continue;
         }
-        if (byProfile.TryGetValue(profile.Id, out var existing))
+        var existing = byProfile.GetValueOrDefault(profile.Id) ?? [];
+        foreach (var session in existing)
         {
-            if (managed.IsLive(existing.Key))
+            if (managed.IsLive(session.Key))
             {
                 // Running already: an edit applies to the live session where it can (model, provider, effort, mode).
-                try { await managed.ApplyChangesAsync(profile, existing.Key); }
-                catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not apply the edits of local agent {profile.Name} to {existing.Key}: {e.Message}"); }
+                try { await managed.ApplyChangesAsync(profile, session.Key); }
+                catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not apply the edits of local agent {profile.Name} to {session.Key}: {e.Message}"); }
                 continue;
             }
             if (dryRun) continue;
             if (!profile.Enabled)
             {
-                managed.Discard(existing.Key);
-                await orc.ForgetAsync(existing.Key);
-                await log.WriteLineAsync($"{DateTime.Now:T} forgot {existing.Key}: local agent {profile.Name} is disabled (worktree kept{(existing.Doc.Worktree is null ? "" : $" at {existing.Doc.Worktree}")})");
+                managed.Discard(session.Key);
+                await orc.ForgetAsync(session.Key);
+                await log.WriteLineAsync($"{DateTime.Now:T} forgot {session.Key}: local agent {profile.Name} is disabled (worktree kept{(session.Doc.Worktree is null ? "" : $" at {session.Doc.Worktree}")})");
                 continue;
             }
-            try { await managed.ResumeAsync(profile, repo, existing.Key, existing.Doc, CancellationToken.None); }
-            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not resume local agent {profile.Name} on {existing.Key}: {e.Message}"); }
-            continue;
+            try { await managed.ResumeAsync(profile, repo, session.Key, session.Doc, CancellationToken.None); }
+            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not resume local agent {profile.Name} on {session.Key}: {e.Message}"); }
         }
         if (!profile.Enabled || repo.Paused) continue;
+        // Fill the profile's remaining live slots, one launch at a time. LaunchAsync re-reads the saved sessions
+        // and enforces the limit itself, and reports whether a session started, so a failure stops here instead
+        // of being retried slot after slot in this pass.
+        var slots = profile.LiveLimit - existing.Count;
+        if (slots <= 0) continue;
         if (dryRun)
         {
-            await log.WriteLineAsync($"{DateTime.Now:T} [dry-run] local agent {profile.Name} would claim the next free issue of {profile.Repo}");
+            await log.WriteLineAsync($"{DateTime.Now:T} [dry-run] local agent {profile.Name} would claim the next free {(slots == 1 ? "issue" : $"{slots} issues")} of {profile.Repo}");
             continue;
         }
-        try { await managed.LaunchAsync(profile, repo, CancellationToken.None); }
-        catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not launch local agent {profile.Name}: {e.Message}"); orc.Changed(); }
+        for (var slot = 0; slot < slots; slot++)
+        {
+            bool started;
+            try { started = await managed.LaunchAsync(profile, repo, CancellationToken.None); }
+            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not launch local agent {profile.Name}: {e.Message}"); orc.Changed(); break; }
+            if (!started) break;
+        }
     }
 }
 
@@ -926,7 +995,9 @@ static async Task BackfillHistoryAsync(DbStore db, GitHub github, ConfigDoc conf
 
 // Waits between passes, but wakes early when a dashboard command is queued or GitHub reports a change (through the
 // webhook), so the next pass starts right away. The timeout is only a safety net for a webhook that never arrived.
-static async Task WaitForNextPassAsync(DbStore db, EventFeed feed, OrcContext orc, int seconds, ISet<string> woke, ISet<string> profileVersions, TextWriter log)
+// Returns the GitHub events that woke the agent (empty for any other wake or the timeout), so the next pass knows
+// what changed: a merged PR there triggers a conflict sweep of that repo's PRs.
+static async Task<IReadOnlyList<EventDoc>> WaitForNextPassAsync(DbStore db, EventFeed feed, OrcContext orc, int seconds, ISet<string> woke, ISet<string> profileVersions, TextWriter log)
 {
     var started = DateTime.UtcNow;
     var deadline = started.AddSeconds(seconds);
@@ -936,7 +1007,7 @@ static async Task WaitForNextPassAsync(DbStore db, EventFeed feed, OrcContext or
         if (orc.TakeChanged())
         {
             await log.WriteLineAsync($"{DateTime.Now:T} a local agent changed something. Running a pass now");
-            return;
+            return [];
         }
         try
         {
@@ -944,7 +1015,7 @@ static async Task WaitForNextPassAsync(DbStore db, EventFeed feed, OrcContext or
             if (queued.Count > 0)
             {
                 await log.WriteLineAsync($"{DateTime.Now:T} command(s) queued: {string.Join(", ", queued)}. Running a pass now");
-                return;
+                return [];
             }
         }
         catch (Exception e)
@@ -961,7 +1032,7 @@ static async Task WaitForNextPassAsync(DbStore db, EventFeed feed, OrcContext or
                 profileVersions.Clear();
                 profileVersions.Add(version);
                 await log.WriteLineAsync($"{DateTime.Now:T} local agent profiles changed. Running a pass now");
-                return;
+                return [];
             }
         }
         catch (Exception) { /* checked again next round; the command check above reports a dead database */ }
@@ -975,7 +1046,7 @@ static async Task WaitForNextPassAsync(DbStore db, EventFeed feed, OrcContext or
                 var shown = events.Select(e => e.ToString()).Distinct().ToList();
                 var more = shown.Count > 5 ? $" +{shown.Count - 5} more" : "";
                 await log.WriteLineAsync($"{DateTime.Now:T} {events.Count} GitHub event(s): {string.Join("; ", shown.Take(5))}{more}. Running a pass now");
-                return;
+                return events;
             }
         }
         catch (Exception e)
@@ -983,6 +1054,7 @@ static async Task WaitForNextPassAsync(DbStore db, EventFeed feed, OrcContext or
             await log.WriteLineAsync($"{DateTime.Now:T} event check failed: {e.Message}");
         }
     }
+    return [];
 }
 
 // Removes the blocked label on GitHub. Failures become the command's result, so one bad command never stops the pass.
