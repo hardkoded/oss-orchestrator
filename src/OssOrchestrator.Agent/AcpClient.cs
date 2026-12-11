@@ -49,14 +49,44 @@ public sealed class AcpClient : IAsyncDisposable
 
     /// <summary>Starts an ACP agent process (fx acp) with its working directory in the session's worktree.</summary>
     public static AcpClient Start(string command, IReadOnlyList<string> args, string cwd, Action<JsonElement>? onUpdate,
-        Action<string>? onError, Action? onTurnEnd)
+        Action<string>? onError, Action? onTurnEnd) =>
+        StartProcess(command, args, cwd, "fx", onUpdate, onError, onTurnEnd);
+
+    /// <summary>Starts fx acp on a remote POSIX host over ssh, in the session's worktree there. With a forward
+    /// spec (127.0.0.1:remote:127.0.0.1:local) the same connection carries the orc MCP server back to the
+    /// remote loopback, so the remote fx reaches it at 127.0.0.1:remote. Killing the local ssh ends the
+    /// remote fx's stdin, and with it the session.</summary>
+    public static AcpClient StartSsh(string sshCommand, string host, IReadOnlyList<string> fxArgs, string worktree, string? forwardSpec,
+        Action<JsonElement>? onUpdate, Action<string>? onError, Action? onTurnEnd) =>
+        StartProcess(sshCommand, SshArgs(host, fxArgs, worktree, forwardSpec),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ssh", onUpdate, onError, onTurnEnd);
+
+    /// <summary>The ssh arguments that run fx acp in a worktree on a POSIX host. BatchMode fails fast instead
+    /// of hanging on a password prompt; ExitOnForwardFailure makes a busy forwarded port fail the launch
+    /// rather than strand the worker without its tools. Pure.</summary>
+    public static IReadOnlyList<string> SshArgs(string host, IReadOnlyList<string> fxArgs, string worktree, string? forwardSpec)
+    {
+        var args = new List<string> { "-T", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ConnectTimeout=15" };
+        if (!string.IsNullOrWhiteSpace(forwardSpec)) args.AddRange(["-R", forwardSpec]);
+        args.Add(host);
+        args.Add(RemoteCommand(fxArgs, worktree));
+        return args;
+    }
+
+    /// <summary>The command the remote shell runs: fx is installed in ~/.local/bin, which a plain ssh shell
+    /// does not have on its PATH, so it is added first. Every value is quoted for the remote shell. Pure.</summary>
+    public static string RemoteCommand(IReadOnlyList<string> fxArgs, string worktree) =>
+        $"export PATH=\"$HOME/.local/bin:$PATH\"; cd {HostTarget.Quote(worktree)}; exec fx {string.Join(" ", fxArgs.Select(HostTarget.Quote))}";
+
+    private static AcpClient StartProcess(string command, IReadOnlyList<string> args, string workingDirectory, string errorPrefix,
+        Action<JsonElement>? onUpdate, Action<string>? onError, Action? onTurnEnd)
     {
         var psi = new ProcessStartInfo(command)
         {
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
-            WorkingDirectory = cwd,
+            WorkingDirectory = workingDirectory,
         };
         foreach (var a in args) psi.ArgumentList.Add(a);
         var process = Process.Start(psi) ?? throw new InvalidOperationException($"{command} did not start");
@@ -66,7 +96,7 @@ public sealed class AcpClient : IAsyncDisposable
             {
                 string? line;
                 while ((line = await process.StandardError.ReadLineAsync()) is not null)
-                    if (line.Trim().Length > 0) onError?.Invoke($"fx: {line.Trim()}");
+                    if (line.Trim().Length > 0) onError?.Invoke($"{errorPrefix}: {line.Trim()}");
             }
             catch (Exception) { /* the process ended */ }
         });
@@ -127,10 +157,23 @@ public sealed class AcpClient : IAsyncDisposable
         return SessionId;
     }
 
-    /// <summary>Reconnects to a saved session, for example after the orchestrator restarted.</summary>
-    public async Task<string> ResumeSessionAsync(string sessionId, string cwd, CancellationToken ct)
+    /// <summary>Reconnects to a saved session, for example after the orchestrator restarted. With an MCP url the
+    /// orc tools are offered again (the saved session's server may point at a dead forward); a rejected url
+    /// falls back to the saved session as it was.</summary>
+    public async Task<string> ResumeSessionAsync(string sessionId, string cwd, CancellationToken ct, string? mcpUrl = null)
     {
-        await RequestAsync("session/resume", new JsonObject { ["sessionId"] = sessionId, ["cwd"] = cwd }, TimeSpan.FromSeconds(120), ct);
+        var parameters = new JsonObject { ["sessionId"] = sessionId, ["cwd"] = cwd };
+        var hasServers = !string.IsNullOrWhiteSpace(mcpUrl);
+        if (hasServers)
+            parameters["mcpServers"] = new JsonArray { new JsonObject { ["type"] = "http", ["name"] = "orc", ["url"] = mcpUrl, ["headers"] = new JsonArray() } };
+        try
+        {
+            await RequestAsync("session/resume", parameters, TimeSpan.FromSeconds(120), ct);
+        }
+        catch (AcpException) when (hasServers)
+        {
+            await RequestAsync("session/resume", new JsonObject { ["sessionId"] = sessionId, ["cwd"] = cwd }, TimeSpan.FromSeconds(120), ct);
+        }
         SessionId = sessionId;
         return sessionId;
     }

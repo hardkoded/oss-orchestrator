@@ -115,13 +115,32 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         await orc.Claims.WaitAsync(ct);
         try
         {
+            var target = HostTarget.FromProfile(profile, settings.Folder);
+            List<int> usedPorts = [];
             await orc.Local.WaitAsync(ct);
             try
             {
                 var local = await orc.Store.LoadLocalAsync();
                 if (local.Sessions.Values.Any(s => s.Managed && s.ProfileId == profile.Id)) return;
+                if (target.IsRemote)
+                    usedPorts = local.Sessions.Values
+                        .Where(s => s.Managed && s.Host == target.Host && s.McpPort is int)
+                        .Select(s => s.McpPort!.Value).ToList();
             }
             finally { orc.Local.Release(); }
+
+            // A remote host that cannot run the session yet (asleep, fx not installed there) claims nothing:
+            // the next pass tries again, so bringing the host up is all it takes.
+            if (target.IsRemote)
+            {
+                var (preOk, preError) = await target.PreflightAsync(profile.Pwd, ct);
+                if (!preOk)
+                {
+                    await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {preError}; not claiming an issue");
+                    return;
+                }
+            }
+            var remotePort = target.IsRemote ? NextFreePort(usedPorts) : (int?)null;
 
             var claimed = await orc.ClaimAsync(settings, null, n => new CloudDoc
             {
@@ -129,7 +148,10 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 Local = true,
                 Managed = true,
                 ProfileId = profile.Id,
-                Worktree = GitWorktree.PathFor(profile.Pwd, settings.Repo, n),
+                Worktree = GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, n),
+                Host = target.IsRemote ? target.Host : null,
+                RepoFolder = target.IsRemote ? target.RepoFolder : null,
+                McpPort = remotePort,
                 CreatedAt = DateTimeOffset.UtcNow,
             }, ct);
             if (claimed is not int n)
@@ -138,8 +160,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 return;
             }
             var key = LocalDoc.Key(settings.Repo, n);
-            var path = GitWorktree.PathFor(profile.Pwd, settings.Repo, n);
-            var (ok, error) = await GitWorktree.AddAsync(settings.Folder, profile.Pwd, settings.Repo, n, ct);
+            var path = GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, n);
+            var (ok, error) = await GitWorktree.AddAsync(target, profile.Pwd, settings.Repo, n, ct);
             if (!ok)
             {
                 await RollbackAsync(settings, n, key);
@@ -150,21 +172,22 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             try
             {
                 Discard(key);   // a relaunch on this issue starts its transcript from nothing
-                client = StartClient(profile, key, path);
+                var (started, sessionMcpUrl) = StartClient(profile, key, path, target, remotePort);
+                client = started;
                 await client.InitializeAsync(ct);
-                var sessionId = await client.NewSessionAsync(path, mcpUrl, ct);
+                var sessionId = await client.NewSessionAsync(path, sessionMcpUrl, ct);
                 lock (_gate) { _live[key] = client; _applied[key] = Clone(profile); }
                 await SaveAcpSessionIdAsync(key, sessionId);
-                client.Send(LocalWork.Prompt(settings, n, path));
+                client.Send(LocalWork.Prompt(settings, n, path, target.IsRemote ? target.RepoFolder : settings.Folder));
                 TouchActivity(key);
                 orc.Changed();
-                await log.WriteLineAsync($"{DateTime.Now:T} started managed local agent {profile.Name} on {settings.Repo}#{n} in {path} (acp session {sessionId})");
+                await log.WriteLineAsync($"{DateTime.Now:T} started managed local agent {profile.Name} on {settings.Repo}#{n} in {target.Describe(path)} (acp session {sessionId})");
             }
             catch (Exception e)
             {
                 if (client is not null) { lock (_gate) _live.Remove(key); await client.DisposeAsync(); }
                 Discard(key);
-                await GitWorktree.RemoveAsync(settings.Folder, path, n, deleteBranch: true, ct);
+                await GitWorktree.RemoveAsync(target, path, n, deleteBranch: true, ct);
                 await RollbackAsync(settings, n, key);
                 await log.WriteLineAsync($"{DateTime.Now:T} could not start managed local agent {profile.Name} on {settings.Repo}#{n}: {e.Message}");
             }
@@ -179,20 +202,46 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     public async Task ResumeAsync(AgentProfileDoc profile, RepoDoc settings, string key, CloudDoc doc, CancellationToken ct)
     {
         if (IsLive(key)) return;
-        var worktree = string.IsNullOrEmpty(doc.Worktree) ? null : RepoPaths.Normalize(doc.Worktree);
-        if (string.IsNullOrEmpty(doc.AcpSessionId) || string.IsNullOrEmpty(worktree) || !Directory.Exists(worktree))
+        var target = HostTarget.FromDoc(doc, settings.Folder);
+        var worktree = string.IsNullOrEmpty(doc.Worktree) ? null : target.IsRemote ? doc.Worktree : RepoPaths.Normalize(doc.Worktree);
+        if (string.IsNullOrEmpty(doc.AcpSessionId) || string.IsNullOrEmpty(worktree))
         {
             Discard(key);
             await orc.ForgetAsync(key);
-            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {key} has no resumable fx session, forgot it (worktree kept{(worktree is null ? "" : $" at {worktree}")})");
+            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {key} has no resumable fx session, forgot it (worktree kept{(worktree is null ? "" : $" at {target.Describe(worktree)}")})");
             return;
+        }
+        // A remote host that cannot be reached (asleep, distro down) keeps its session: the next pass retries.
+        // A reachable host whose worktree is gone forgets the session, as a local one always did.
+        var (exists, reachable) = target.IsRemote
+            ? await target.ExistsAsync(worktree!, ct)
+            : (Directory.Exists(worktree!), true);
+        if (!reachable)
+        {
+            Discard(key);
+            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: could not reach {target.Host} for {key}; keeping the session, will retry (worktree at {target.Describe(worktree!)})");
+            return;
+        }
+        if (!exists)
+        {
+            Discard(key);
+            await orc.ForgetAsync(key);
+            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {key} has no resumable fx session, forgot it (worktree kept at {target.Describe(worktree!)})");
+            return;
+        }
+        var remotePort = doc.McpPort;
+        if (target.IsRemote && remotePort is null)
+        {
+            remotePort = await AllocateRemotePortAsync(target, key);
+            if (remotePort is int p) await SaveMcpPortAsync(key, p);
         }
         AcpClient? client = null;
         try
         {
-            client = StartClient(profile, key, worktree!);
+            var (started, sessionMcpUrl) = StartClient(profile, key, worktree!, target, remotePort);
+            client = started;
             await client.InitializeAsync(ct);
-            await client.ResumeSessionAsync(doc.AcpSessionId, worktree!, ct);
+            await client.ResumeSessionAsync(doc.AcpSessionId, worktree!, ct, sessionMcpUrl);
             lock (_gate)
             {
                 _live[key] = client;
@@ -213,8 +262,15 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         {
             if (client is not null) await client.DisposeAsync();
             Discard(key);
+            // The host went away mid-resume (transport died) rather than fx refusing: keep the session and
+            // retry next pass. fx answering with an error means the saved session is really gone: forget it.
+            if (target.IsRemote && e is IOException or TimeoutException)
+            {
+                await log.WriteLineAsync($"{DateTime.Now:T} could not resume managed local agent {profile.Name} on {key}: {e.Message}. Keeping the session, will retry (worktree at {target.Describe(worktree!)})");
+                return;
+            }
             await orc.ForgetAsync(key);
-            await log.WriteLineAsync($"{DateTime.Now:T} could not resume managed local agent {profile.Name} on {key}: {e.Message}. Forgot the session, kept its worktree at {worktree}");
+            await log.WriteLineAsync($"{DateTime.Now:T} could not resume managed local agent {profile.Name} on {key}: {e.Message}. Forgot the session, kept its worktree at {target.Describe(worktree!)}");
         }
     }
 
@@ -248,6 +304,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     {
         Id = p.Id, Name = p.Name, Pwd = p.Pwd, Repo = p.Repo, Model = p.Model,
         Provider = p.Provider, Effort = p.Effort, PermissionMode = p.PermissionMode, Enabled = p.Enabled,
+        Host = p.Host, RepoFolder = p.RepoFolder,
     };
 
     private static string ModeOf(string? mode) => mode is "ask" or "auto" or "full-access" ? mode : "full-access";
@@ -289,8 +346,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             await TryAsync($"effort {profile.Effort}", () => client.SetConfigOptionAsync("effort", profile.Effort!, CancellationToken.None));
         if (ModeOf(profile.PermissionMode) != ModeOf(applied.PermissionMode))
             await TryAsync($"permission mode {ModeOf(profile.PermissionMode)}", () => client.SetModeAsync(ModeOf(profile.PermissionMode), CancellationToken.None));
-        if (profile.Pwd != applied.Pwd || profile.Repo != applied.Repo)
-            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: its working folder or repo changed; that applies to its next session, not {key}");
+        if (profile.Pwd != applied.Pwd || profile.Repo != applied.Repo || profile.Host != applied.Host || profile.RepoFolder != applied.RepoFolder)
+            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: its working folder, repo or host changed; that applies to its next session, not {key}");
 
         // Mid-turn failures retry next pass; anything else is recorded so a rejected change is not retried forever.
         if (busy) return;
@@ -359,13 +416,75 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not clear in-progress on {settings.Repo}#{issue} after a failed managed launch: {e.Message}"); }
     }
 
-    private AcpClient StartClient(AgentProfileDoc profile, string key, string worktree) =>
-        AcpClient.Start(FxPath,
-            AcpClient.ArgsFor(profile.Model, profile.Provider, profile.Effort, profile.PermissionMode),
-            worktree,
-            update => AppendUpdate(key, update),
-            error => { _ = log.WriteLineAsync($"{DateTime.Now:T} managed {key}: {error}"); orc.Changed(); },
-            () => { TouchActivity(key); orc.Changed(); });
+    /// <summary>Starts the fx process for a session, locally or over ssh on the profile's host, and returns it
+    /// with the MCP url the session should use: this machine's own, or the forwarded port on the host.</summary>
+    private (AcpClient Client, string? McpUrl) StartClient(AgentProfileDoc profile, string key, string worktree, HostTarget target, int? remotePort)
+    {
+        void OnError(string error) { _ = log.WriteLineAsync($"{DateTime.Now:T} managed {key}: {error}"); orc.Changed(); }
+        void OnTurnEnd() { TouchActivity(key); orc.Changed(); }
+        var fxArgs = AcpClient.ArgsFor(profile.Model, profile.Provider, profile.Effort, profile.PermissionMode);
+        if (!target.IsRemote)
+            return (AcpClient.Start(FxPath, fxArgs, worktree, update => AppendUpdate(key, update), OnError, OnTurnEnd), mcpUrl);
+        var port = remotePort ?? NextFreePort([]);
+        var sessionUrl = RemoteMcpUrl(mcpUrl, port);
+        var forward = sessionUrl is null ? null : ForwardSpec(mcpUrl, port);
+        return (AcpClient.StartSsh(HostTarget.SshPath, target.Host!, fxArgs, worktree, forward,
+            update => AppendUpdate(key, update), OnError, OnTurnEnd), sessionUrl);
+    }
+
+    /// <summary>The first loopback port from 15391 that no live session on the host already forwards to. Pure.</summary>
+    public static int NextFreePort(IEnumerable<int> used)
+    {
+        var taken = used.ToHashSet();
+        var port = 15391;
+        while (taken.Contains(port)) port++;
+        return port;
+    }
+
+    /// <summary>The MCP url as the remote fx must reach it: the same server, through this session's forward on
+    /// the host's loopback. Null when this machine's MCP server did not start. Pure.</summary>
+    public static string? RemoteMcpUrl(string? mcpUrl, int remotePort)
+    {
+        if (string.IsNullOrWhiteSpace(mcpUrl)) return null;
+        var path = Uri.TryCreate(mcpUrl, UriKind.Absolute, out var uri) && uri.AbsolutePath.Length > 1 ? uri.AbsolutePath : "/mcp";
+        return $"http://127.0.0.1:{remotePort}{path}";
+    }
+
+    /// <summary>The ssh -R spec carrying this machine's MCP port to the host's forwarded port. Pure.</summary>
+    public static string ForwardSpec(string? mcpUrl, int remotePort) =>
+        $"127.0.0.1:{remotePort}:127.0.0.1:{OrchMcpPort(mcpUrl)}";
+
+    private static int OrchMcpPort(string? mcpUrl) =>
+        Uri.TryCreate(mcpUrl, UriKind.Absolute, out var uri) && uri.Port > 0 ? uri.Port : 5391;
+
+    /// <summary>A free forwarded port for a resumed session that never recorded one, from the stored sessions.</summary>
+    private async Task<int?> AllocateRemotePortAsync(HostTarget target, string exceptKey)
+    {
+        await orc.Local.WaitAsync();
+        try
+        {
+            var local = await orc.Store.LoadLocalAsync();
+            return NextFreePort(local.Sessions
+                .Where(kv => kv.Key != exceptKey && kv.Value.Managed && kv.Value.Host == target.Host && kv.Value.McpPort is int)
+                .Select(kv => kv.Value.McpPort!.Value));
+        }
+        finally { orc.Local.Release(); }
+    }
+
+    private async Task SaveMcpPortAsync(string key, int port)
+    {
+        await orc.Local.WaitAsync();
+        try
+        {
+            var local = await orc.Store.LoadLocalAsync();
+            if (local.Sessions.TryGetValue(key, out var session))
+            {
+                session.McpPort = port;
+                await orc.Store.SaveLocalAsync(local);
+            }
+        }
+        finally { orc.Local.Release(); }
+    }
 
     /// <summary>Drops transcript lines from before the type-name-command format: "· call_&lt;hex&gt; (completed|failed)?" lines.</summary>
     public static string StripLegacyToolLines(string transcript)

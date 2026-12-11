@@ -542,6 +542,7 @@ while (true)
                     Managed = doc?.Managed ?? false,
                     ProfileId = doc?.ProfileId,
                     Worktree = doc?.Worktree,
+                    Host = doc?.Host,
                     Transcript = doc?.Transcript,
                     Question = sess.Status == "blocked" ? doc?.Question : null,
                     StartedAt = StartedAt(config, sess),
@@ -672,12 +673,19 @@ async Task EndLocalSessionAsync(RepoDoc repo, int issue, CloudDoc doc, bool prFi
         await managed.StopAsync(key);
         if (!string.IsNullOrEmpty(doc.Worktree))
         {
-            try
+            // The session's snapshot says which machine the worktree is on, so cleanup works after profile edits.
+            var target = HostTarget.FromDoc(doc, repo.Folder);
+            var (_, reachable) = await target.ExistsAsync(doc.Worktree, CancellationToken.None);
+            if (!reachable)
             {
-                await GitWorktree.RemoveAsync(repo.Folder, doc.Worktree, issue, prFinished, CancellationToken.None);
-                await log.WriteLineAsync($"{DateTime.Now:T} removed the worktree of {key} at {doc.Worktree}");
+                await log.WriteLineAsync($"{DateTime.Now:T} could not reach {target.Describe(doc.Worktree)} to remove the worktree of {key}; it is left there for you");
             }
-            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not remove the worktree of {key} at {doc.Worktree}: {e.Message}"); }
+            else try
+            {
+                await GitWorktree.RemoveAsync(target, doc.Worktree, issue, prFinished, CancellationToken.None);
+                await log.WriteLineAsync($"{DateTime.Now:T} removed the worktree of {key} at {target.Describe(doc.Worktree)}");
+            }
+            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not remove the worktree of {key} at {target.Describe(doc.Worktree)}: {e.Message}"); }
         }
     }
     await orc.ForgetAsync(key);

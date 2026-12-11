@@ -168,6 +168,8 @@ public sealed class SessionStatus
     public string? ProfileId { get; set; }
     /// <summary>The worktree a managed session works in.</summary>
     public string? Worktree { get; set; }
+    /// <summary>The SSH destination a managed session runs on. Null on this machine.</summary>
+    public string? Host { get; set; }
     /// <summary>The tail of a managed session's messages and tool activity.</summary>
     public string? Transcript { get; set; }
 }
@@ -180,8 +182,13 @@ public sealed class AgentProfileDoc
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
-    /// <summary>The folder on this machine under which the profile's worktrees are created.</summary>
+    /// <summary>The folder under which the profile's worktrees are created: on this machine, or on Host when set.</summary>
     public string Pwd { get; set; } = "";
+    /// <summary>The SSH destination of the machine the fx session runs on (an alias from ~/.ssh/config).
+    /// Null or blank runs on this machine.</summary>
+    public string? Host { get; set; }
+    /// <summary>The clone of the repo on Host, as that machine knows it. Set only with Host.</summary>
+    public string? RepoFolder { get; set; }
     /// <summary>The repo ("owner/name") whose issues the profile claims.</summary>
     public string Repo { get; set; } = "";
     /// <summary>The fx model id. Empty uses fx's saved default.</summary>

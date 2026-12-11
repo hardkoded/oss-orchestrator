@@ -1,10 +1,9 @@
-using System.Diagnostics;
-
 namespace OssOrchestrator.Agent;
 
 /// <summary>
 /// The worktrees of managed local sessions. The orchestrator creates one per session under the profile's folder,
-/// on branch fix/&lt;issue&gt; from the latest main, and removes it when the session ends for good.
+/// on branch fix/&lt;issue&gt; from the latest main, and removes it when the session ends for good. All git runs on
+/// the session's target (this machine or a remote host), in that target's clone of the repo.
 /// </summary>
 public static class GitWorktree
 {
@@ -15,6 +14,14 @@ public static class GitWorktree
         return Path.Combine(RepoPaths.Normalize(pwd), $"{shortName}-{issue}");
     }
 
+    /// <summary>Where a session's worktree goes on its target: joined with the target's separators, never
+    /// normalized by this machine (a Windows-seeded path here would rewrite a remote folder into a local one).</summary>
+    public static string PathOnHost(HostTarget target, string pwd, string repo, int issue)
+    {
+        var shortName = repo[(repo.IndexOf('/') + 1)..];
+        return target.JoinPath(pwd, $"{shortName}-{issue}");
+    }
+
     /// <summary>The branch a managed session works on. The first number in the name links the PR to the issue.</summary>
     public static string BranchFor(int issue) => $"fix/{issue}";
 
@@ -22,48 +29,52 @@ public static class GitWorktree
     /// Creates the worktree on its branch from origin/main (after a best-effort fetch), or from the folder's HEAD
     /// when main cannot be read. Fails without touching anything when the path already exists.
     /// </summary>
-    public static async Task<(bool Ok, string Error)> AddAsync(string folder, string pwd, string repo, int issue, CancellationToken ct)
+    public static async Task<(bool Ok, string Error)> AddAsync(HostTarget target, string pwd, string repo, int issue, CancellationToken ct)
     {
-        var path = PathFor(pwd, repo, issue);
-        if (Directory.Exists(path)) return (false, $"worktree path already exists: {path}");
-        if (!Directory.Exists(RepoPaths.Normalize(pwd))) return (false, $"worktree folder does not exist: {RepoPaths.Normalize(pwd)}");
-        await RunAsync(folder, ct, "fetch", "origin", "main");
-        var fromMain = (await RunAsync(folder, ct, "rev-parse", "--verify", "-q", "origin/main")).ExitCode == 0;
+        var path = PathOnHost(target, pwd, repo, issue);
+        var (exists, reachable) = await target.ExistsAsync(path, ct);
+        if (!reachable) return (false, $"could not reach {target.Describe(path)}");
+        if (exists) return (false, $"worktree path already exists: {target.Describe(path)}");
+        var (pwdExists, pwdReachable) = await target.ExistsAsync(pwd, ct);
+        if (!pwdReachable) return (false, $"could not reach {target.Describe(pwd)}");
+        if (!pwdExists) return (false, $"worktree folder does not exist: {target.Describe(pwd)}");
+        var folder = target.RepoFolder;
+        await target.RunAsync(folder, "git", ["fetch", "origin", "main"], ct);
+        var fromMain = (await target.RunAsync(folder, "git", ["rev-parse", "--verify", "-q", "origin/main"], ct)).ExitCode == 0;
         var branch = BranchFor(issue);
-        var hasBranch = (await RunAsync(folder, ct, "branch", "--list", branch)).ExitCode == 0
-            && (await RunAsync(folder, ct, "rev-parse", "--verify", "-q", $"refs/heads/{branch}")).ExitCode == 0;
+        var hasBranch = (await target.RunAsync(folder, "git", ["branch", "--list", branch], ct)).ExitCode == 0
+            && (await target.RunAsync(folder, "git", ["rev-parse", "--verify", "-q", $"refs/heads/{branch}"], ct)).ExitCode == 0;
         var args = new List<string> { "worktree", "add" };
         if (!hasBranch) args.AddRange(["-b", branch]);
         args.Add(path);
         args.Add(fromMain && !hasBranch ? "origin/main" : hasBranch ? branch : "HEAD");
-        var result = await RunAsync(folder, ct, args.ToArray());
-        return result.ExitCode == 0 ? (true, "") : (false, result.Error.Trim());
+        var result = await target.RunAsync(folder, "git", args, ct);
+        return result.ExitCode == 0 ? (true, "") : (false, result.StdErr.Trim());
     }
 
     /// <summary>
     /// Removes the worktree (even with unpushed changes in it: the session is over). With
     /// <paramref name="deleteBranch"/>, the session's branch is deleted too; used when its PR is finished.
     /// </summary>
-    public static async Task RemoveAsync(string folder, string path, int issue, bool deleteBranch, CancellationToken ct)
+    public static async Task RemoveAsync(HostTarget target, string path, int issue, bool deleteBranch, CancellationToken ct)
     {
-        path = RepoPaths.Normalize(path);
-        var removed = await RunAsync(folder, ct, "worktree", "remove", "--force", path);
-        if (removed.ExitCode != 0 && Directory.Exists(path))
+        if (!target.IsRemote) path = RepoPaths.Normalize(path);
+        var folder = target.RepoFolder;
+        var removed = await target.RunAsync(folder, "git", ["worktree", "remove", "--force", path], ct);
+        if (removed.ExitCode != 0)
         {
-            try { Directory.Delete(path, recursive: true); }
-            catch (Exception) { /* the prune below forgets the registration either way */ }
+            var (exists, _) = await target.ExistsAsync(path, ct);
+            if (exists && !target.IsRemote)
+            {
+                try { Directory.Delete(path, recursive: true); }
+                catch (Exception) { /* the prune below forgets the registration either way */ }
+            }
+            else if (exists)
+            {
+                await target.RunAsync(null, "rm", ["-rf", path], ct);
+            }
         }
-        await RunAsync(folder, ct, "worktree", "prune");
-        if (deleteBranch) await RunAsync(folder, ct, "branch", "-D", BranchFor(issue));
-    }
-
-    private static async Task<(int ExitCode, string Error)> RunAsync(string folder, CancellationToken ct, params string[] args)
-    {
-        var psi = new ProcessStartInfo("git") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = folder };
-        foreach (var a in args) psi.ArgumentList.Add(a);
-        using var p = Process.Start(psi) ?? throw new InvalidOperationException("git did not start");
-        var stderr = await p.StandardError.ReadToEndAsync(ct);
-        await p.WaitForExitAsync(ct);
-        return (p.ExitCode, stderr);
+        await target.RunAsync(folder, "git", ["worktree", "prune"], ct);
+        if (deleteBranch) await target.RunAsync(folder, "git", ["branch", "-D", BranchFor(issue)], ct);
     }
 }

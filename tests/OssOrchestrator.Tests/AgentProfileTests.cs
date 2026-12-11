@@ -38,6 +38,27 @@ public class AgentProfileTests
     }
 
     [Fact]
+    public void A_remote_profile_needs_an_ssh_host_and_posix_folders_on_it()
+    {
+        var profile = Profile();
+        (profile.Host, profile.RepoFolder, profile.Pwd) = (" winbox-wsl ", "/home/dario/Code/o/a", "/home/dario/worktrees");
+        Assert.Null(AgentProfileDoc.Validate(profile));
+        Assert.Equal(("winbox-wsl", "/home/dario/Code/o/a"), (profile.Host, profile.RepoFolder));
+
+        (profile.Host, profile.RepoFolder, profile.Pwd) = ("winbox-wsl", "", "/home/dario/worktrees");
+        Assert.NotNull(AgentProfileDoc.Validate(profile));
+
+        (profile.Host, profile.RepoFolder, profile.Pwd) = ("winbox-wsl", "/home/dario/Code/o/a", @"C:\worktrees");
+        Assert.NotNull(AgentProfileDoc.Validate(profile));
+
+        (profile.Host, profile.RepoFolder, profile.Pwd) = ("user@winbox-wsl", "/home/dario/Code/o/a", "/home/dario/worktrees");
+        Assert.Null(AgentProfileDoc.Validate(profile));
+
+        (profile.Host, profile.RepoFolder, profile.Pwd) = ("win box; rm -rf /", "/home/dario/Code/o/a", "/home/dario/worktrees");
+        Assert.NotNull(AgentProfileDoc.Validate(profile));
+    }
+
+    [Fact]
     public void A_dashboard_message_is_trimmed_and_checked()
     {
         var (command, error) = CommandFactory.Build("message", "o/a", 7, "  stop when green  ", "me");

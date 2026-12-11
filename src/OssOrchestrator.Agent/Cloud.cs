@@ -18,8 +18,15 @@ public sealed class CloudDoc
     public bool Managed { get; set; }
     /// <summary>The id of the local agent profile that owns this session (see AgentProfileDoc).</summary>
     public string? ProfileId { get; set; }
-    /// <summary>The worktree the session works in. The orchestrator creates it before the session and removes it when the session ends.</summary>
+    /// <summary>The worktree the session works in, as its machine knows it. The orchestrator creates it before the session and removes it when the session ends.</summary>
     public string? Worktree { get; set; }
+    /// <summary>The SSH destination the session runs on, snapshotted at launch. Null runs on the agent's machine.</summary>
+    public string? Host { get; set; }
+    /// <summary>The clone of the repo on Host, snapshotted at launch, so cleanup works after the profile changes.</summary>
+    public string? RepoFolder { get; set; }
+    /// <summary>The loopback port on Host that forwards to the orc MCP server, for this session's ssh connection.
+    /// Reused on resume so the session's saved MCP server keeps pointing at a live forward.</summary>
+    public int? McpPort { get; set; }
     /// <summary>The ACP session id fx assigned, so the session can be resumed after an agent restart.</summary>
     public string? AcpSessionId { get; set; }
     /// <summary>The tail of what the agent said and did, as the dashboard shows it. Only kept for managed sessions.</summary>

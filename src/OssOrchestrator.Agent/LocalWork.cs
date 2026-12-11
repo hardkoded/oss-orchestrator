@@ -25,16 +25,19 @@ public static class LocalWork
     /// <summary>
     /// The worker prompt for a claimed issue. With <paramref name="worktree"/>, the session the orchestrator started
     /// already works in that worktree on its branch, so it creates neither and leaves the worktree to the orchestrator.
+    /// <paramref name="folder"/> is the clone as the worker's machine knows it (the same repo, on a remote host,
+    /// has a different folder there than on the orchestrator's); it defaults to the orchestrator's own folder.
     /// </summary>
-    public static string Prompt(RepoDoc repo, int issue, string? worktree = null)
+    public static string Prompt(RepoDoc repo, int issue, string? worktree = null, string? folder = null)
     {
+        var folderPath = folder ?? repo.Folder;
         using var stream = typeof(LocalWork).Assembly.GetManifestResourceStream("worker.md")
             ?? throw new InvalidOperationException("worker.md is not embedded");
         var prompt = new StreamReader(stream).ReadToEnd()
-            .Replace("{{repo}}", repo.Repo).Replace("{{folder}}", repo.Folder).Replace("{{issue}}", issue.ToString());
+            .Replace("{{repo}}", repo.Repo).Replace("{{folder}}", folderPath).Replace("{{issue}}", issue.ToString());
         if (worktree is null) return prompt;
         return prompt
-            .Replace($"work in your own git worktree of {repo.Folder}, on a new branch named fix/{issue}-short-description from the latest main",
+            .Replace($"work in your own git worktree of {folderPath}, on a new branch named fix/{issue}-short-description from the latest main",
                 $"work in the git worktree at {worktree}, on the branch fix/{issue} that the orchestrator already created for you from the latest main")
             .Replace("Remove your worktree after that.", "The orchestrator removes this worktree after that.");
     }

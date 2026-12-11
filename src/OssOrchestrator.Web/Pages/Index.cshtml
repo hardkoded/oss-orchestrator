@@ -78,6 +78,8 @@
     {
         <label>Name <input name="name" required maxlength="60" value="@p?.Name" placeholder="fx worker" /></label>
         <label>Working folder (worktrees go here) <input name="pwd" required value="@p?.Pwd" placeholder="/Users/you/worktrees" /></label>
+        <label>Host (SSH destination; blank = this machine) <input name="host" value="@p?.Host" placeholder="winbox-wsl" /></label>
+        <label>Repo folder on the host <input name="repofolder" value="@p?.RepoFolder" placeholder="/home/you/Code/hardkoded/e2e-dotnet" /></label>
         <label>Repo
             <select name="repo">
                 @foreach (var r in config?.Repos ?? [])
@@ -507,7 +509,7 @@
             </div>
 
             <div class="pane" data-pane="agents">
-                <p class="sub">Local agents the orchestrator runs itself with fx over ACP, one session per agent. An enabled agent claims the next free issue of its repo, works in its own worktree under the working folder, and the worktree is removed when the session ends. Pause the repo to stop it claiming; turn it off here to stop future sessions.</p>
+                <p class="sub">Local agents the orchestrator runs itself with fx over ACP, one session per agent. An enabled agent claims the next free issue of its repo, works in its own worktree under the working folder, and the worktree is removed when the session ends. Pause the repo to stop it claiming; turn it off here to stop future sessions. Set a host — an SSH destination from the agent machine's ~/.ssh/config — to run the agent on another machine; the repo must be cloned there at the repo folder, with fx signed in.</p>
                 @if (!string.IsNullOrEmpty(Model.ProfilesError)) { <p class="banner bad">@Model.ProfilesError</p> }
                 <form method="post" asp-page-handler="Agent" class="agentform">
                     <h3>New local agent</h3>
@@ -555,6 +557,7 @@
                     </p>
                     @if (s.Local) { <p class="chip">local agent</p> }
                     @if (s.Managed) { <p class="chip">managed · fx ACP</p> }
+                    @if (!string.IsNullOrWhiteSpace(s.Host)) { <p class="chip">@s.Host</p> }
                     @if (s.Worktree is not null) { <p class="sub">Worktree <code>@s.Worktree</code></p> }
                     @if (s.Transcript is not null)
                     {

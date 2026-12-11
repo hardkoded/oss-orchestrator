@@ -18,6 +18,23 @@ public class AcpClientTests
     }
 
     [Fact]
+    public void Ssh_launch_carries_the_forward_and_quotes_the_remote_command()
+    {
+        var args = AcpClient.SshArgs("winbox-wsl", ["acp", "--model", "m x", "--permission-mode", "full-access"],
+            "/home/dario/work trees/a-12", "127.0.0.1:15400:127.0.0.1:5391");
+        Assert.Equal("winbox-wsl", args[^2]);
+        Assert.Contains("-R", args);
+        Assert.Contains("BatchMode=yes", string.Join(" ", args));
+        Assert.Contains("ExitOnForwardFailure=yes", string.Join(" ", args));
+        var remote = args[^1];
+        Assert.Contains("export PATH=\"$HOME/.local/bin:$PATH\"", remote);
+        Assert.Contains("cd '/home/dario/work trees/a-12'", remote);
+        Assert.Contains("exec fx 'acp' '--model' 'm x' '--permission-mode' 'full-access'", remote);
+        // Without a forward (the MCP server did not start here) nothing is forwarded.
+        Assert.DoesNotContain("-R", AcpClient.SshArgs("winbox-wsl", ["acp"], "/wt", null));
+    }
+
+    [Fact]
     public void Updates_read_as_transcript_lines()
     {
         Assert.Equal("Hello", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello"}}""")));

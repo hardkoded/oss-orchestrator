@@ -204,7 +204,7 @@
             var next = new DOMParser().parseFromString(await response.text(), "text/html").getElementById("app");
             if (!next) throw new Error("not the dashboard");
             // A refresh never replaces a number that is typed but not sent yet.
-            if (!body && all("input[data-cmd]").some(function (box) { return box.value !== box.defaultValue; })) return;
+            if (!body && (dirtyAgentForm() || all("input[data-cmd]").some(function (box) { return box.value !== box.defaultValue; }))) return;
             swap(next);
         } catch (e) {
             if (e.name !== "AbortError" || slow) say(body ? "Could not confirm the command. Check Activity." : "Could not update. Showing old data.");
@@ -214,7 +214,16 @@
         }
     }
 
+    // Half-typed profile edits on the Agents tab: a refresh replaces the whole page, forms and all.
+    function dirtyAgentForm() {
+        return all(".agentform input, .agentform select").some(function (box) {
+            return box.type === "checkbox" ? box.checked !== box.defaultChecked : box.value !== box.defaultValue;
+        });
+    }
+
     function refresh() {
+        // The Agents tab is a form: auto-refreshing there discards half-typed profile edits, so it stays put.
+        if (route().view === "agents") return;
         // A replaced input closes the phone keyboard or an open list, so the refresh waits while one was just used.
         var using = document.activeElement.matches("input, select") && Date.now() - touched < 30000;
         if (!document.hidden && !posting && !using) load();

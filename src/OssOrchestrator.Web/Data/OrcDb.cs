@@ -94,6 +94,8 @@ public sealed class SessionStatus
     public string? ProfileId { get; set; }
     /// <summary>The worktree a managed session works in.</summary>
     public string? Worktree { get; set; }
+    /// <summary>The SSH destination a managed session runs on. Null on the agent's machine.</summary>
+    public string? Host { get; set; }
     /// <summary>The tail of a managed session's messages and tool activity.</summary>
     public string? Transcript { get; set; }
 }
@@ -106,8 +108,13 @@ public sealed class AgentProfileDoc
 {
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
-    /// <summary>The folder on the agent's machine under which the profile's worktrees are created.</summary>
+    /// <summary>The folder under which the profile's worktrees are created: on the agent's machine, or on Host when set.</summary>
     public string Pwd { get; set; } = "";
+    /// <summary>The SSH destination of the machine the fx session runs on (an alias from the agent user's
+    /// ~/.ssh/config). Null or blank runs on the agent's machine.</summary>
+    public string? Host { get; set; }
+    /// <summary>The clone of the repo on Host, as that machine knows it. Set only with Host.</summary>
+    public string? RepoFolder { get; set; }
     /// <summary>The repo ("owner/name") whose issues the profile claims.</summary>
     public string Repo { get; set; } = "";
     /// <summary>The fx model id. Null uses fx's saved default.</summary>
@@ -127,14 +134,31 @@ public sealed class AgentProfileDoc
         profile.Model = NullIfBlank(profile.Model);
         profile.Provider = NullIfBlank(profile.Provider);
         profile.Effort = NullIfBlank(profile.Effort);
+        profile.Host = NullIfBlank(profile.Host);
+        profile.RepoFolder = NullIfBlank(profile.RepoFolder);
         profile.PermissionMode = string.IsNullOrWhiteSpace(profile.PermissionMode) ? "full-access" : profile.PermissionMode.Trim();
         if (profile.Name.Length == 0 || profile.Name.Length > 60) return "A name of 1 to 60 letters is needed.";
-        if (!Path.IsPathFullyQualified(profile.Pwd)) return "The working folder must be a full path on the agent's machine.";
+        if (profile.Host is not null && (profile.Host.Length > 253 || profile.Host.Any(c => !(char.IsLetterOrDigit(c) || c is '.' or '-' or '_' or '@'))))
+            return "The host must look like an SSH destination: an alias, a host name, or user@host.";
+        if (profile.Host is not null)
+        {
+            // v1 hosts are POSIX (macOS, Linux, or WSL behind an ssh alias): folders are absolute POSIX paths there.
+            if (profile.RepoFolder is null || !IsPosixAbsolute(profile.Pwd) || !IsPosixAbsolute(profile.RepoFolder))
+                return "On a remote host, the working folder and the repo folder must be full paths on that host, for example /home/you/worktrees.";
+        }
+        else
+        {
+            if (!Path.IsPathFullyQualified(profile.Pwd)) return "The working folder must be a full path on the agent's machine.";
+            if (profile.RepoFolder is not null && !Path.IsPathFullyQualified(profile.RepoFolder))
+                return "The repo folder must be a full path on the agent's machine.";
+        }
         if (!profile.Repo.Contains('/')) return "The repo must look like owner/name.";
         if (profile.PermissionMode is not ("ask" or "auto" or "full-access")) return "Permission mode must be ask, auto or full-access.";
         return null;
 
         static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+        static bool IsPosixAbsolute(string path) => path.StartsWith('/') && !path.Contains('\\');
     }
 }
 

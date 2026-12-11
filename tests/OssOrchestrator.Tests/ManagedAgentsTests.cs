@@ -103,22 +103,66 @@ public class ManagedAgentsTests
             await GitAsync(folder, "add", ".");
             await GitAsync(folder, "commit", "-m", "one");
 
-            var (ok, error) = await GitWorktree.AddAsync(folder, pwd, "o/a", 7, CancellationToken.None);
+            var target = new HostTarget(null, folder);
+            var (ok, error) = await GitWorktree.AddAsync(target, pwd, "o/a", 7, CancellationToken.None);
             Assert.True(ok, error);
             var path = GitWorktree.PathFor(pwd, "o/a", 7);
             Assert.True(Directory.Exists(path));
             Assert.True(File.Exists(Path.Combine(path, "f.txt")));
 
-            var (againOk, againError) = await GitWorktree.AddAsync(folder, pwd, "o/a", 7, CancellationToken.None);
+            var (againOk, againError) = await GitWorktree.AddAsync(target, pwd, "o/a", 7, CancellationToken.None);
             Assert.False(againOk);
             Assert.Contains("already exists", againError);
 
-            await GitWorktree.RemoveAsync(folder, path, 7, deleteBranch: true, CancellationToken.None);
+            await GitWorktree.RemoveAsync(target, path, 7, deleteBranch: true, CancellationToken.None);
             Assert.False(Directory.Exists(path));
             var branches = new ProcessStartInfo("git", "branch --list fix/7") { RedirectStandardOutput = true, WorkingDirectory = folder };
             using var list = Process.Start(branches)!;
             Assert.DoesNotContain("fix/7", await list.StandardOutput.ReadToEndAsync());
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [Fact]
+    public void A_remote_worktree_path_is_joined_with_slashes_never_normalized_here()
+    {
+        var target = new HostTarget("winbox-wsl", "/home/dario/Code/hardkoded/e2e-dotnet");
+        Assert.Equal("/home/dario/worktrees/e2e-dotnet-12", GitWorktree.PathOnHost(target, "/home/dario/worktrees", "hardkoded/e2e-dotnet", 12));
+        // A snapshot from the profile: host set means the folder is the host's clone, blank host means here.
+        var remote = HostTarget.FromProfile(new AgentProfileDoc { Host = "winbox-wsl", RepoFolder = "/home/dario/Code/hardkoded/e2e-dotnet" }, "/local/e2e-dotnet");
+        Assert.Equal("/home/dario/Code/hardkoded/e2e-dotnet", remote.RepoFolder);
+        Assert.Equal("winbox-wsl:/home/dario/worktrees", remote.Describe("/home/dario/worktrees"));
+        var local = HostTarget.FromProfile(new AgentProfileDoc { RepoFolder = "/ignored" }, "/local/e2e-dotnet");
+        Assert.False(local.IsRemote);
+        Assert.Equal("/local/e2e-dotnet", local.RepoFolder);
+    }
+
+    [Fact]
+    public void Shell_values_are_single_quoted_for_the_remote_shell()
+    {
+        Assert.Equal("'plain'", HostTarget.Quote("plain"));
+        Assert.Equal("'a b'", HostTarget.Quote("a b"));
+        Assert.Equal("'a'\\''b'", HostTarget.Quote("a'b"));
+    }
+
+    [Fact]
+    public void A_remote_prompt_names_the_clone_on_the_remote_host()
+    {
+        var prompt = LocalWork.Prompt(Repo(), 12, "/home/dario/worktrees/a-12", "/home/dario/Code/o/a");
+        Assert.Contains("The local clone of the repo is in /home/dario/Code/o/a.", prompt);
+        Assert.Contains("work in the git worktree at /home/dario/worktrees/a-12", prompt);
+        Assert.DoesNotContain("/nowhere/a", prompt);
+    }
+
+    [Fact]
+    public void Forwarded_mcp_ports_are_allocated_above_the_reserved_range()
+    {
+        Assert.Equal(15391, ManagedAgents.NextFreePort([]));
+        Assert.Equal(15393, ManagedAgents.NextFreePort([15391, 15392]));
+        Assert.Equal("http://127.0.0.1:15400/mcp", ManagedAgents.RemoteMcpUrl("http://127.0.0.1:5391/mcp", 15400));
+        Assert.Equal("http://127.0.0.1:15400/custom", ManagedAgents.RemoteMcpUrl("http://127.0.0.1:5391/custom", 15400));
+        Assert.Null(ManagedAgents.RemoteMcpUrl(null, 15400));
+        Assert.Equal("127.0.0.1:15400:127.0.0.1:5391", ManagedAgents.ForwardSpec("http://127.0.0.1:5391/mcp", 15400));
+        Assert.Equal("127.0.0.1:15400:127.0.0.1:5391", ManagedAgents.ForwardSpec(null, 15400));
     }
 }
