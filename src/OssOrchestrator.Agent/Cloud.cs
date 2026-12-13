@@ -43,7 +43,7 @@ public static class CloudSessions
     /// Starts a session by firing the routine. The routine clones all repos and holds the worker prompt, so the
     /// payload only names the issue. The token comes from ORC_ROUTINE_TOKEN in the user environment, never from a file.
     /// </summary>
-    public static async Task<CloudDoc> LaunchRoutineAsync(string repo, int issue, CancellationToken ct)
+    public static async Task<CloudDoc> LaunchRoutineAsync(string repo, int issue, CancellationToken ct, string? note = null)
     {
         var token = Environment.GetEnvironmentVariable("ORC_ROUTINE_TOKEN", EnvironmentVariableTarget.User)
             ?? Environment.GetEnvironmentVariable("ORC_ROUTINE_TOKEN")
@@ -54,7 +54,7 @@ public static class CloudSessions
         req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         req.Headers.Add("anthropic-beta", "experimental-cc-routine-2026-04-01");
         req.Headers.Add("anthropic-version", "2023-06-01");
-        req.Content = System.Net.Http.Json.JsonContent.Create(new { text = $"Repo: {repo}. Issue #{issue}." });
+        req.Content = System.Net.Http.Json.JsonContent.Create(new { text = $"Repo: {repo}. Issue #{issue}.{(note is null ? "" : $" {note}")}" });
 
         using var res = await http.SendAsync(req, ct);
         var body = await res.Content.ReadAsStringAsync(ct);
@@ -66,6 +66,12 @@ public static class CloudSessions
         var url = doc.RootElement.GetProperty("claude_code_session_url").GetString() ?? "";
         return new CloudDoc { Id = id, Url = url, CreatedAt = DateTimeOffset.UtcNow };
     }
+
+    /// <summary>What a session is told when it takes over an issue that another session worked on.</summary>
+    public static string HandoverNote(int issue) =>
+        $"Another session worked on issue #{issue} before you. Look for an open PR for it and for a fix/{issue} or fix/{issue}-* branch on origin. "
+        + "If there is one, continue on that branch and do not open a second PR. "
+        + "If your worktree already has changes or commits, they are unfinished work of an earlier session: look at them before you discard anything.";
 
     /// <summary>The message that tells a cloud worker to stop, when its issue is released from the dashboard.</summary>
     public static string StopMessage(string repo, int issue) =>

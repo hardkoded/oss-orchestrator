@@ -28,6 +28,8 @@ public static class Activity
             "unblock" => $"Return {issue} to the queue",
             "release" => $"Release {issue}",
             "message" => $"Message {issue}",
+            "to_cloud" => $"Switch {issue} to cloud",
+            "to_local" => $"Switch {issue} to local",
             "prioritize" => $"Make {issue} top priority",
             "unprioritize" => $"Remove top priority from {issue}",
             "refresh" => "Check now",

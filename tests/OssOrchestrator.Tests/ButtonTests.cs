@@ -37,6 +37,8 @@ public class ButtonTests
     [InlineData("prioritize", "Make a #7 top priority")]
     [InlineData("unprioritize", "Remove top priority from a #7")]
     [InlineData("release", "Release a #7")]
+    [InlineData("to_cloud", "Switch a #7 to cloud")]
+    [InlineData("to_local", "Switch a #7 to local")]
     public void The_priority_buttons_queue_their_command(string type, string text)
     {
         var command = Assert.Single(CommandFactory.FromButton($"{type}|o/a|7", null, "me").Commands);

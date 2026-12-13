@@ -331,6 +331,10 @@ public sealed class DbStore(Container config, Container commands, Container stat
         return result;
     }
 
+    /// <summary>Turns a profile off. Only that field is written, so an edit made in the dashboard meanwhile stays.</summary>
+    public Task DisableAgentProfileAsync(string id) =>
+        config.PatchItemAsync<AgentProfileDoc>(id, new PartitionKey(id), [PatchOperation.Set("/enabled", false)]);
+
     public async Task<List<CommandDoc>> PendingCommandsAsync()
     {
         var result = new List<CommandDoc>();

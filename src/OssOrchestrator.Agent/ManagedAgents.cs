@@ -3,6 +3,8 @@ using System.Text.Json;
 
 namespace OssOrchestrator.Agent;
 
+public enum StuckAction { None, Nudge, Move }
+
 /// <summary>
 /// The local agents the orchestrator runs itself: up to the profile's live-session limit of fx ACP sessions per
 /// enabled profile, each claiming the next free issue of its repo and working in its own worktree. Sessions are
@@ -17,9 +19,9 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     private readonly Dictionary<string, AgentProfileDoc> _applied = [];
     /// <summary>When arriving messages last woke a pass, so the dashboard transcript stays fresh without a pass per chunk.</summary>
     private DateTimeOffset _lastMessageWake = DateTimeOffset.MinValue;
-    /// <summary>When each live session last talked, was sent a prompt or ended a turn. Idle sessions are nudged (see NudgeIdleAsync).</summary>
+    /// <summary>When each live session last produced output or was sent something. Silent ones are nudged (see CheckStuckAsync).</summary>
     private readonly Dictionary<string, DateTimeOffset> _lastActivity = [];
-    /// <summary>How often each session was nudged since it last talked. Reset by any activity.</summary>
+    /// <summary>How often each session was nudged since its last output. Only output of the agent resets it.</summary>
     private readonly Dictionary<string, int> _idleNudges = [];
     /// <summary>"session》call id" → the type, name and command of a tool call, so its completion update can reuse them.</summary>
     private readonly Dictionary<string, (string Type, string Name, string? Command)> _toolSummaries = [];
@@ -37,17 +39,36 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         "The orchestrator restarted and your previous turn was interrupted. Continue working on this issue. " +
         "If you were waiting for my reply to a question, do not proceed without it: restate the question if needed and wait.";
 
-    /// <summary>Sent by the watchdog to a live session that has gone quiet with no question pending.</summary>
+    /// <summary>Sent by the watchdog to a live session that has gone silent with nothing to wait for.</summary>
     private const string IdlePrompt =
-        "You seem idle — your last turn may have been interrupted. If you were in the middle of work, continue. " +
+        "You seem stuck — no output for a while. If a command hangs, stop it. If you were in the middle of work, continue. " +
         "If you are waiting for my reply to a question, restate it if needed and wait. If you wait on other issues, keep checking them with get_messages. " +
         "If your PR is ready and you wait for it to merge or close, keep polling get_messages.";
 
-    /// <summary>Whether a quiet live session should be nudged: not mid-turn, not waiting for an answer, quiet a while, not nudged to death.</summary>
-    public static bool ShouldNudgeIdle(bool busy, string? question, TimeSpan idle, int nudges) =>
-        !busy && question is null && idle >= TimeSpan.FromMinutes(5) && nudges < 3;
+    private static readonly TimeSpan StuckAfter = TimeSpan.FromMinutes(15);
+    private const int MaxNudges = 3;
 
-    private void TouchActivity(string key)
+    /// <summary>
+    /// What to do with a live session: nudge it after a silent stretch, also in the middle of a turn, and move it to
+    /// the cloud when it stays silent after the last nudge. A session with something to wait for is never stuck.
+    /// </summary>
+    public static StuckAction CheckStuck(bool waits, TimeSpan silent, int nudges) =>
+        waits || silent < StuckAfter ? StuckAction.None
+        : nudges < MaxNudges ? StuckAction.Nudge
+        : StuckAction.Move;
+
+    /// <summary>Whether a session is quiet for a reason: it asked, it waits on another issue, or its PR is building or
+    /// ready. A draft PR with green checks is not ready, so its session still has work to do.</summary>
+    public static bool HasSomethingToWaitFor(string status, PrInfo? pr) =>
+        status is "blocked" or "waiting"
+        || pr is { Status: "building" } or { ChecksRunning: true } or { Status: "ready", IsDraft: false };
+
+    /// <summary>The session updates that show the agent works. Our own prompts and the end of a turn are not among them,
+    /// so an agent that only fails its turns is still found stuck.</summary>
+    public static bool IsAgentOutput(string? updateKind) =>
+        updateKind is "agent_message_chunk" or "agent_thought_chunk" or "tool_call" or "tool_call_update";
+
+    private void ResetActivity(string key)
     {
         lock (_gate)
         {
@@ -57,15 +78,16 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     }
 
     /// <summary>
-    /// Nudges live sessions that went quiet without a question pending — an interrupted turn (a restart, an fx
-    /// hiccup) must not leave a worker idle forever waiting for a human to notice. At most three nudges per
-    /// quiet stretch; any activity resets the count.
+    /// Nudges the live sessions that went silent and returns those that stayed silent after the last nudge.
+    /// <paramref name="waits"/> holds the sessions the pass could read, by key: true when the session waits for
+    /// something (an answer, another issue, its PR). A session that is not in it is left alone.
     /// </summary>
-    public async Task NudgeIdleAsync()
+    public async Task<IReadOnlyList<string>> CheckStuckAsync(IReadOnlyDictionary<string, bool> waits)
     {
         List<string> keys;
-        lock (_gate) keys = _live.Keys.ToList();
-        if (keys.Count == 0) return;
+        lock (_gate) keys = _live.Keys.Where(waits.ContainsKey).ToList();
+        var stuck = new List<string>();
+        if (keys.Count == 0) return stuck;
         var questions = new Dictionary<string, string?>();
         await orc.Local.WaitAsync();
         try
@@ -78,6 +100,9 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         var now = DateTimeOffset.UtcNow;
         foreach (var key in keys)
         {
+            var waiting = waits[key] || questions[key] is not null;
+            // A wait is not silence: the clock starts when it ends.
+            if (waiting) { ResetActivity(key); continue; }
             AcpClient? client;
             DateTimeOffset last;
             int nudges;
@@ -87,12 +112,17 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 last = _lastActivity.GetValueOrDefault(key, now);
                 nudges = _idleNudges.GetValueOrDefault(key);
             }
-            if (!ShouldNudgeIdle(client.Busy, questions[key], now - last, nudges)) continue;
-            lock (_gate) { _idleNudges[key] = nudges + 1; _lastActivity[key] = now; }
-            client.Send(IdlePrompt);
-            await log.WriteLineAsync($"{DateTime.Now:T} {key} has been idle with no question pending; nudged it to continue");
+            var action = CheckStuck(waiting, now - last, nudges);
+            if (action == StuckAction.None) continue;
+            // Either way the next step is a full silent stretch away, also when the move fails.
+            lock (_gate) { _lastActivity[key] = now; if (action == StuckAction.Nudge) _idleNudges[key] = nudges + 1; }
+            if (action == StuckAction.Move) { stuck.Add(key); continue; }
+            // Without steering a prompt waits for the turn to end, where it would be out of date. It still counts.
+            if (!client.Busy || client.SupportsSteering) client.Send(IdlePrompt);
+            await log.WriteLineAsync($"{DateTime.Now:T} {key} has been silent with nothing to wait for; nudge {nudges + 1} of {MaxNudges}");
             orc.Changed();
         }
+        return stuck;
     }
 
     public bool IsLive(string key)
@@ -147,59 +177,137 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             }
             var remotePort = target.IsRemote ? NextFreePort(usedPorts) : (int?)null;
 
-            var claimed = await orc.ClaimAsync(settings, null, n => new CloudDoc
-            {
-                Id = $"managed-{Guid.NewGuid():N}",
-                Local = true,
-                Managed = true,
-                ProfileId = profile.Id,
-                Worktree = GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, n),
-                Host = target.IsRemote ? target.Host : null,
-                RepoFolder = target.IsRemote ? target.RepoFolder : null,
-                McpPort = remotePort,
-                CreatedAt = DateTimeOffset.UtcNow,
-            }, ct);
+            var claimed = await orc.ClaimAsync(settings, null, n => NewSession(profile, settings, target, n, remotePort), ct);
             if (claimed is not int n)
             {
                 await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: no free issue in {settings.Repo}");
                 return false;
             }
-            var key = LocalDoc.Key(settings.Repo, n);
             var path = GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, n);
-            var (ok, error) = await GitWorktree.AddAsync(target, profile.Pwd, settings.Repo, n, ct);
-            if (!ok)
-            {
-                await RollbackAsync(settings, n, key);
-                await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: could not create the worktree for {settings.Repo}#{n}: {error}");
-                return false;
-            }
-            AcpClient? client = null;
-            try
-            {
-                Discard(key);   // a relaunch on this issue starts its transcript from nothing
-                var (started, sessionMcpUrl) = StartClient(profile, key, path, target, remotePort);
-                client = started;
-                await client.InitializeAsync(ct);
-                var sessionId = await client.NewSessionAsync(path, sessionMcpUrl, ct);
-                lock (_gate) { _live[key] = client; _applied[key] = Clone(profile); }
-                await SaveAcpSessionIdAsync(key, sessionId);
-                client.Send(LocalWork.Prompt(settings, n, path, target.IsRemote ? target.RepoFolder : settings.Folder));
-                TouchActivity(key);
-                orc.Changed();
-                await log.WriteLineAsync($"{DateTime.Now:T} started managed local agent {profile.Name} on {settings.Repo}#{n} in {target.Describe(path)} (acp session {sessionId})");
-                return true;
-            }
-            catch (Exception e)
-            {
-                if (client is not null) { lock (_gate) _live.Remove(key); await client.DisposeAsync(); }
-                Discard(key);
-                await GitWorktree.RemoveAsync(target, path, n, deleteBranch: true, ct);
-                await RollbackAsync(settings, n, key);
-                await log.WriteLineAsync($"{DateTime.Now:T} could not start managed local agent {profile.Name} on {settings.Repo}#{n}: {e.Message}");
-                return false;
-            }
+            var (ok, error) = await StartSessionAsync(profile, settings, target, n, path, remotePort, handover: false, ct);
+            if (ok) return true;
+            await RollbackAsync(settings, n, LocalDoc.Key(settings.Repo, n));
+            await log.WriteLineAsync($"{DateTime.Now:T} could not start managed local agent {profile.Name} on {settings.Repo}#{n}: {error}");
+            return false;
         }
         finally { orc.Claims.Release(); }
+    }
+
+    /// <summary>Why the profile cannot take over a session now, or null when it can: it runs its live-session limit,
+    /// or its machine cannot run a session. Checked before the cloud session is told to stop.</summary>
+    public async Task<string?> CannotTakeOverAsync(AgentProfileDoc profile, RepoDoc settings, CancellationToken ct)
+    {
+        await orc.Local.WaitAsync(ct);
+        try
+        {
+            var local = await orc.Store.LoadLocalAsync();
+            if (local.Sessions.Values.Count(s => s.Managed && s.ProfileId == profile.Id) >= profile.LiveLimit)
+                return $"local agent {profile.Name} has no free slot";
+        }
+        finally { orc.Local.Release(); }
+        var target = HostTarget.FromProfile(profile, settings.Folder);
+        if (!target.IsRemote)
+        {
+            foreach (var folder in new[] { profile.Pwd, settings.Folder })
+                if (!Directory.Exists(RepoPaths.Normalize(folder))) return $"the folder {folder} does not exist";
+            try { return (await target.RunAsync(null, FxPath, ["--version"], ct)).ExitCode == 0 ? null : "fx does not run"; }
+            catch (Exception e) { return $"fx does not run: {e.Message}"; }
+        }
+        var (ok, error) = await target.PreflightAsync(profile.Pwd, ct);
+        return ok ? null : error;
+    }
+
+    /// <summary>
+    /// Starts an fx session of the profile on an issue another session worked on. It reuses the issue's worktree when
+    /// one is left. Returns the session record, or the reason it did not start, in which case nothing is kept.
+    /// </summary>
+    public async Task<(CloudDoc? Session, string Error)> TakeOverAsync(AgentProfileDoc profile, RepoDoc settings, int issue, CancellationToken ct)
+    {
+        await orc.Claims.WaitAsync(ct);
+        try
+        {
+            if (await CannotTakeOverAsync(profile, settings, ct) is { } reason) return (null, reason);
+            var target = HostTarget.FromProfile(profile, settings.Folder);
+            var key = LocalDoc.Key(settings.Repo, issue);
+            var remotePort = target.IsRemote ? await AllocateRemotePortAsync(target, key) : null;
+            var session = NewSession(profile, settings, target, issue, remotePort);
+            // An earlier session of another profile can have left the branch checked out in its own folder.
+            var path = await GitWorktree.FindAsync(target, issue, ct) ?? session.Worktree!;
+            session.Worktree = path;
+            await orc.Local.WaitAsync(ct);
+            try
+            {
+                var local = await orc.Store.LoadLocalAsync();
+                local.Sessions[key] = session;
+                await orc.Store.SaveLocalAsync(local);
+            }
+            finally { orc.Local.Release(); }
+            var (ok, error) = await StartSessionAsync(profile, settings, target, issue, path, remotePort, handover: true, ct);
+            if (!ok)
+            {
+                await orc.ForgetAsync(key);
+                return (null, error);
+            }
+            // Read back, so the record the caller keeps has the fx session id.
+            await orc.Local.WaitAsync(ct);
+            try { return ((await orc.Store.LoadLocalAsync()).Sessions.GetValueOrDefault(key) ?? session, ""); }
+            finally { orc.Local.Release(); }
+        }
+        finally { orc.Claims.Release(); }
+    }
+
+    private static CloudDoc NewSession(AgentProfileDoc profile, RepoDoc settings, HostTarget target, int issue, int? remotePort) => new()
+    {
+        Id = $"managed-{Guid.NewGuid():N}",
+        Local = true,
+        Managed = true,
+        ProfileId = profile.Id,
+        Worktree = GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, issue),
+        Host = target.IsRemote ? target.Host : null,
+        RepoFolder = target.IsRemote ? target.RepoFolder : null,
+        McpPort = remotePort,
+        CreatedAt = DateTimeOffset.UtcNow,
+    };
+
+    /// <summary>
+    /// Creates the worktree and starts the fx session with the worker prompt, for a session already saved. On failure
+    /// the fx process is stopped and a worktree made here is removed. A reused one is never removed: it can hold
+    /// unpushed work.
+    /// </summary>
+    private async Task<(bool Ok, string Error)> StartSessionAsync(AgentProfileDoc profile, RepoDoc settings, HostTarget target, int n, string path, int? remotePort, bool handover, CancellationToken ct)
+    {
+        var key = LocalDoc.Key(settings.Repo, n);
+        AcpClient? client = null;
+        var created = false;
+        try
+        {
+            if (!handover || !(await target.ExistsAsync(path, ct)).Exists)
+            {
+                var (added, error) = await GitWorktree.AddAsync(target, profile.Pwd, settings.Repo, n, ct);
+                if (!added) return (false, $"could not create the worktree: {error}");
+                created = true;
+            }
+            Discard(key);   // a relaunch on this issue starts its transcript from nothing
+            var (started, sessionMcpUrl) = StartClient(profile, key, path, target, remotePort);
+            client = started;
+            await client.InitializeAsync(ct);
+            var sessionId = await client.NewSessionAsync(path, sessionMcpUrl, ct);
+            lock (_gate) { _live[key] = client; _applied[key] = Clone(profile); }
+            await SaveAcpSessionIdAsync(key, sessionId);
+            var prompt = LocalWork.Prompt(settings, n, path, target.IsRemote ? target.RepoFolder : settings.Folder);
+            client.Send(handover ? $"{prompt}\n\n{CloudSessions.HandoverNote(n)}" : prompt);
+            ResetActivity(key);
+            orc.Changed();
+            await log.WriteLineAsync($"{DateTime.Now:T} started managed local agent {profile.Name} on {settings.Repo}#{n} in {target.Describe(path)} (acp session {sessionId})");
+            return (true, "");
+        }
+        catch (Exception e)
+        {
+            if (client is not null) { lock (_gate) _live.Remove(key); await client.DisposeAsync(); }
+            Discard(key);
+            if (created) await GitWorktree.RemoveAsync(target, path, n, deleteBranch: !handover, ct);
+            return (false, e.Message);
+        }
     }
 
     /// <summary>
@@ -261,7 +369,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             }
             // The turn that was running when the old process died does not restart by itself, so say what happened.
             client.Send(ResumePrompt);
-            TouchActivity(key);
+            ResetActivity(key);
             orc.Changed();
             await log.WriteLineAsync($"{DateTime.Now:T} resumed managed local agent {profile.Name} on {key}");
         }
@@ -288,7 +396,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         lock (_gate) _live.TryGetValue(key, out client);
         if (client is null || client.SessionId is null) return null;
         client.Send(text);
-        TouchActivity(key);
+        // A full silent stretch to answer, but a message from here is no output, so the nudge count stays.
+        lock (_gate) _lastActivity[key] = DateTimeOffset.UtcNow;
         return true;
     }
 
@@ -428,7 +537,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     private (AcpClient Client, string? McpUrl) StartClient(AgentProfileDoc profile, string key, string worktree, HostTarget target, int? remotePort)
     {
         void OnError(string error) { _ = log.WriteLineAsync($"{DateTime.Now:T} managed {key}: {error}"); orc.Changed(); }
-        void OnTurnEnd() { TouchActivity(key); orc.Changed(); }
+        void OnTurnEnd() => orc.Changed();
         var fxArgs = AcpClient.ArgsFor(profile.Model, profile.Provider, profile.Effort, profile.PermissionMode);
         if (!target.IsRemote)
             return (AcpClient.Start(FxPath, fxArgs, worktree, update => AppendUpdate(key, update), OnError, OnTurnEnd), mcpUrl);
@@ -513,6 +622,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         if (!parameters.TryGetProperty("update", out var update)) return;
         var kind = update.TryGetProperty("sessionUpdate", out var k) ? k.GetString() : null;
         var callId = update.TryGetProperty("toolCallId", out var c) ? c.GetString() : null;
+        if (IsAgentOutput(kind)) ResetActivity(key);
         string? text;
         if (kind == "tool_call" && callId is not null)
         {
@@ -539,8 +649,6 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             _lastEntryKind[key] = kind ?? "";
             buffer.Append(text);
             if (buffer.Length > TranscriptCap) buffer.Remove(0, buffer.Length - TranscriptCap);
-            _lastActivity[key] = DateTimeOffset.UtcNow;
-            _idleNudges.Remove(key);
             // Wake a pass at most once a minute while messages arrive, so the dashboard shows them promptly;
             // the pass is what flushes transcripts into the state the dashboard reads.
             var now = DateTimeOffset.UtcNow;

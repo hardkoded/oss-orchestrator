@@ -54,13 +54,61 @@ public class ManagedAgentsTests
     }
 
     [Theory]
-    [InlineData(false, null, 10, 0, true)]
-    [InlineData(true, null, 10, 0, false)]
-    [InlineData(false, "Which one?", 10, 0, false)]
-    [InlineData(false, null, 4, 0, false)]
-    [InlineData(false, null, 10, 3, false)]
-    public void The_idle_watchdog_only_nudges_quiet_sessions_with_no_question_pending(bool busy, string? question, int idleMinutes, int nudges, bool expected) =>
-        Assert.Equal(expected, ManagedAgents.ShouldNudgeIdle(busy, question, TimeSpan.FromMinutes(idleMinutes), nudges));
+    [InlineData(false, 14, 0, StuckAction.None)]
+    [InlineData(false, 15, 0, StuckAction.Nudge)]
+    [InlineData(false, 15, 2, StuckAction.Nudge)]
+    [InlineData(false, 15, 3, StuckAction.Move)]
+    [InlineData(false, 14, 3, StuckAction.None)]
+    [InlineData(true, 60, 0, StuckAction.None)]
+    [InlineData(true, 60, 3, StuckAction.None)]
+    public void A_silent_session_is_nudged_three_times_then_moved(bool waits, int silentMinutes, int nudges, StuckAction expected) =>
+        Assert.Equal(expected, ManagedAgents.CheckStuck(waits, TimeSpan.FromMinutes(silentMinutes), nudges));
+
+    [Theory]
+    [InlineData("blocked", null, false, false, true)]
+    [InlineData("waiting", null, false, false, true)]
+    [InlineData("cloud", null, false, false, false)]
+    [InlineData("cloud", "building", true, false, true)]
+    [InlineData("cloud", "ready", false, false, true)]
+    [InlineData("cloud", "ready", true, false, false)]
+    [InlineData("cloud", "failed", false, true, true)]
+    [InlineData("cloud", "failed", false, false, false)]
+    public void A_session_is_quiet_for_a_reason_only_while_something_is_pending(string status, string? prStatus, bool draft, bool checksRunning, bool expected)
+    {
+        var pr = prStatus is null ? null : new PrInfo(1, "url", 12, draft, "MERGEABLE", prStatus, ChecksRunning: checksRunning);
+
+        Assert.Equal(expected, ManagedAgents.HasSomethingToWaitFor(status, pr));
+    }
+
+    [Fact]
+    public void Only_a_linked_worktree_is_reused_for_a_branch()
+    {
+        var list = "worktree /code/a\nHEAD 1\nbranch refs/heads/fix/7\n\nworktree /wts/a-12\nHEAD 2\nbranch refs/heads/fix/12\n\nworktree /wts/a-120\nHEAD 3\nbranch refs/heads/fix/120\n";
+
+        Assert.Equal("/wts/a-12", GitWorktree.LinkedWorktreeOf(list, "fix/12"));
+        Assert.Null(GitWorktree.LinkedWorktreeOf(list, "fix/7"));   // the clone itself is never deleted
+        Assert.Null(GitWorktree.LinkedWorktreeOf(list, "fix/1"));
+    }
+
+    [Theory]
+    [InlineData("agent_message_chunk", true)]
+    [InlineData("agent_thought_chunk", true)]
+    [InlineData("tool_call", true)]
+    [InlineData("tool_call_update", true)]
+    [InlineData("user_message_chunk", false)]
+    [InlineData("usage_update", false)]
+    [InlineData(null, false)]
+    public void Only_the_output_of_the_agent_shows_it_works(string? kind, bool expected) =>
+        Assert.Equal(expected, ManagedAgents.IsAgentOutput(kind));
+
+    [Fact]
+    public void A_handover_keeps_the_work_and_the_pr_of_the_earlier_session()
+    {
+        var note = CloudSessions.HandoverNote(12);
+
+        Assert.Contains("fix/12", note);
+        Assert.Contains("do not open a second PR", note);
+    }
 
     [Fact]
     public void Legacy_call_id_transcript_lines_are_stripped()

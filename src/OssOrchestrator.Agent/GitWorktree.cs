@@ -25,6 +25,24 @@ public static class GitWorktree
     /// <summary>The branch a managed session works on. The first number in the name links the PR to the issue.</summary>
     public static string BranchFor(int issue) => $"fix/{issue}";
 
+    /// <summary>The linked worktree that has the issue's branch checked out, or null.</summary>
+    public static async Task<string?> FindAsync(HostTarget target, int issue, CancellationToken ct)
+    {
+        await target.RunAsync(target.RepoFolder, "git", ["worktree", "prune"], ct);
+        var list = await target.RunAsync(target.RepoFolder, "git", ["worktree", "list", "--porcelain"], ct);
+        return list.ExitCode == 0 ? LinkedWorktreeOf(list.StdOut, BranchFor(issue)) : null;
+    }
+
+    /// <summary>Reads "git worktree list --porcelain". The first entry is the clone itself and is never returned:
+    /// a session's worktree is deleted when it ends. Pure.</summary>
+    public static string? LinkedWorktreeOf(string porcelain, string branch) =>
+        porcelain.Replace("\r", "").Split("\n\n", StringSplitOptions.RemoveEmptyEntries)
+            .Skip(1)
+            .Select(entry => entry.Split('\n'))
+            .Where(lines => lines.Contains($"branch refs/heads/{branch}"))
+            .Select(lines => lines[0]["worktree ".Length..])
+            .FirstOrDefault();
+
     /// <summary>
     /// Creates the worktree on its branch from origin/main (after a best-effort fetch), or from the folder's HEAD
     /// when main cannot be read. Fails without touching anything when the path already exists.

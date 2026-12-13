@@ -37,6 +37,8 @@ var resumed = new HashSet<string>();
 var woke = new HashSet<string>();
 // The profile list as the last pass saw it, so an Agents-tab edit wakes the agent instead of waiting for the next pass.
 var profileVersions = new HashSet<string>();
+// Profile id -> how many of its sessions were forced to the cloud since one last finished its PR.
+var forcedMoves = new Dictionary<string, int>();
 
 await log.WriteLineAsync($"orc agent started (dryRun={dryRun}, safety-net pass every {intervalSec}s, wakes on GitHub events, database = source of truth)");
 
@@ -90,6 +92,8 @@ while (true)
                 "block_session" => await BlockSessionAsync(config, cmd, dryRun, orc, managed, log),
                 "release" => await ReleaseAsync(config, cmd, dryRun, orc, managed, log),
                 "message" => await MessageAsync(config, cmd),
+                "to_cloud" => await ToCloudAsync(config, cmd.Repo, cmd.Issue),
+                "to_local" => await ToLocalAsync(config, cmd.Repo, cmd.Issue),
                 "prioritize" or "unprioritize" => await PrioritizeAsync(config, cmd, dryRun, log),
                 _ => Applier.Apply(config, cmd),
             };
@@ -553,6 +557,11 @@ while (true)
             catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not save the nudge memory: {e.Message}"); }
         }
 
+        // A managed local agent that went silent is nudged; one that stays silent is moved to the cloud. This comes
+        // after GitHub was read, because a session whose PR is ready or still building has something to wait for.
+        try { await CheckStuckAsync(config, shown, prs); }
+        catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not check the managed local agents for stuck sessions: {e.Message}"); }
+
         await managed.FlushAsync(config);
         await db.PutStateAsync(new StateDoc
         {
@@ -653,9 +662,6 @@ while (true)
 // keep working until they end.
 async Task LaunchManagedAsync(ConfigDoc config)
 {
-    // A live session that went quiet with no question pending is nudged back to work by the orchestrator itself.
-    try { await managed.NudgeIdleAsync(); }
-    catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not check the managed local agents for idleness: {e.Message}"); }
     List<AgentProfileDoc> profiles;
     try { profiles = await db.LoadAgentProfilesAsync(); }
     catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read the local agent profiles: {e.Message}"); return; }
@@ -745,6 +751,7 @@ async Task EndLocalSessionAsync(RepoDoc repo, int issue, CloudDoc doc, bool prFi
             // The session's snapshot says which machine the worktree is on, so cleanup works after profile edits.
             var target = HostTarget.FromDoc(doc, repo.Folder);
             var (_, reachable) = await target.ExistsAsync(doc.Worktree, CancellationToken.None);
+            if (prFinished && doc.ProfileId is not null) forcedMoves.Remove(doc.ProfileId);
             if (!reachable)
             {
                 await log.WriteLineAsync($"{DateTime.Now:T} could not reach {target.Describe(doc.Worktree)} to remove the worktree of {key}; it is left there for you");
@@ -800,6 +807,113 @@ async Task<string> MessageAsync(ConfigDoc config, CommandDoc cmd)
         await log.WriteLineAsync($"{DateTime.Now:T} could not send a message to {key}: {e.Message}");
         return $"could not send message to {repo.Repo} #{n}: {e.Message}";
     }
+}
+
+// Nudges silent managed sessions and moves the ones that stayed silent to the cloud. A profile whose sessions were
+// moved twice with none finishing in between is turned off, so a broken agent does not take issue after issue.
+async Task CheckStuckAsync(ConfigDoc config, List<SessionInfo> shown, IReadOnlyDictionary<string, IReadOnlyList<PrInfo>> prs)
+{
+    var waits = new Dictionary<string, bool>();
+    foreach (var sess in shown)
+    {
+        // Without the PR list there is no telling whether the session waits on its PR, so leave it alone.
+        if (!prs.TryGetValue(sess.Repo, out var repoPrs)) continue;
+        var pr = repoPrs.FirstOrDefault(p => p.Issue == sess.Issue);
+        waits[LocalDoc.Key(sess.Repo, sess.Issue)] = ManagedAgents.HasSomethingToWaitFor(sess.Status, pr);
+    }
+    foreach (var key in await managed.CheckStuckAsync(waits))
+    {
+        var at = shown.FindIndex(s => LocalDoc.Key(s.Repo, s.Issue) == key);
+        var sess = shown[at];
+        var profileId = config.Repos.First(r => r.Repo == sess.Repo).Cloud.GetValueOrDefault(sess.Issue.ToString())?.ProfileId;
+        var result = await ToCloudAsync(config, sess.Repo, sess.Issue);
+        await log.WriteLineAsync($"{DateTime.Now:T} {key} is stuck: {result}");
+        var now = config.Repos.First(r => r.Repo == sess.Repo).Cloud.GetValueOrDefault(sess.Issue.ToString());
+        if (now is not { Local: false }) continue;   // the move failed: it is tried again after another silent stretch
+        shown[at] = sess with { Status = "cloud", CloudSessionId = now.Id, CloudSessionUrl = now.Url };
+        if (profileId is null) continue;
+        forcedMoves[profileId] = forcedMoves.GetValueOrDefault(profileId) + 1;
+        if (forcedMoves[profileId] < 2) continue;
+        await db.DisableAgentProfileAsync(profileId);
+        forcedMoves.Remove(profileId);
+        await log.WriteLineAsync($"{DateTime.Now:T} turned off the local agent profile of {key}: two of its sessions in a row were stuck. Turn it on again in the Agents tab.");
+    }
+}
+
+// Restarts a managed local session in the cloud. The cloud session starts first, so a failure leaves the local agent
+// running. The worktree stays on disk: only pushed work moves.
+async Task<string> ToCloudAsync(ConfigDoc config, string? repoName, int? issue)
+{
+    var repo = config.Repos.FirstOrDefault(r => r.Repo == repoName);
+    if (repo is null) return $"unknown repo {repoName}";
+    if (issue is not int n) return "missing issue number";
+    if (repo.Cloud.GetValueOrDefault(n.ToString()) is not { Managed: true } tracked)
+        return $"could not move {repo.Repo} #{n} to the cloud: it has no local agent that the orchestrator runs";
+    if (dryRun) return $"dry run: would move {repo.Repo} #{n} to the cloud";
+    CloudDoc cloud;
+    try { cloud = await CloudSessions.LaunchRoutineAsync(repo.Repo, n, CancellationToken.None, CloudSessions.HandoverNote(n)); }
+    catch (Exception e) { return $"could not move {repo.Repo} #{n} to the cloud: {e.Message}"; }
+    var key = LocalDoc.Key(repo.Repo, n);
+    // The cloud session is saved before the local one is stopped, so a failure never leaves both working.
+    try
+    {
+        repo.Cloud[n.ToString()] = cloud;
+        await db.SaveConfigAsync(config);
+        await orc.ForgetAsync(key);
+    }
+    catch (Exception e)
+    {
+        repo.Cloud[n.ToString()] = tracked;
+        try { await CloudSessions.SendAsync(cloud.Id, CloudSessions.StopMessage(repo.Repo, n), CancellationToken.None); }
+        catch (Exception stop) { await log.WriteLineAsync($"{DateTime.Now:T} could not stop the new cloud session {cloud.Url} of {key}: {stop.Message}"); }
+        return $"could not move {repo.Repo} #{n} to the cloud: {e.Message}. The new cloud session was told to stop";
+    }
+    await managed.StopAsync(key);
+    await ClearNeedsAnswerAsync(repo, n);
+    return $"moved {repo.Repo} #{n} to the cloud: {cloud.Url} (its worktree at {tracked.Worktree} is left for you)";
+}
+
+// Restarts a cloud session as a managed local one: the cloud session is told to stop, then an agent profile of the repo
+// takes the issue over.
+async Task<string> ToLocalAsync(ConfigDoc config, string? repoName, int? issue)
+{
+    var repo = config.Repos.FirstOrDefault(r => r.Repo == repoName);
+    if (repo is null) return $"unknown repo {repoName}";
+    if (issue is not int n) return "missing issue number";
+    if (repo.Cloud.GetValueOrDefault(n.ToString()) is not { Local: false } tracked)
+        return $"could not move {repo.Repo} #{n} to local: it has no cloud session";
+    AgentProfileDoc? profile = null;
+    var reason = "the repo has no enabled local agent";
+    foreach (var candidate in (await db.LoadAgentProfilesAsync()).Where(p => p.Enabled && p.Repo == repo.Repo))
+    {
+        if (await managed.CannotTakeOverAsync(candidate, repo, CancellationToken.None) is { } why) reason = why;
+        else { profile = candidate; break; }
+    }
+    if (profile is null) return $"could not move {repo.Repo} #{n} to local: {reason}";
+    if (dryRun) return $"dry run: would move {repo.Repo} #{n} to local agent {profile.Name}";
+    try
+    {
+        if (!await CloudSessions.SendAsync(tracked.Id, CloudSessions.StopMessage(repo.Repo, n), CancellationToken.None))
+            return $"could not move {repo.Repo} #{n} to local: the stop message was not sent";
+    }
+    catch (CloudSessionGoneException gone) { await LogSessionGoneAsync(log, $"{repo.Repo}#{n}", tracked.Id, gone); }
+    catch (Exception e) { return $"could not move {repo.Repo} #{n} to local: {e.Message}"; }
+    CloudDoc? session;
+    string error;
+    try { (session, error) = await managed.TakeOverAsync(profile, repo, n, CancellationToken.None); }
+    catch (Exception e) { (session, error) = (null, e.Message); }
+    if (session is null)
+        return $"could not move {repo.Repo} #{n} to local: {error}. Its cloud session was told to stop; it is still tracked, so you can try again";
+    repo.Cloud[n.ToString()] = session;
+    await ClearNeedsAnswerAsync(repo, n);
+    return $"moved {repo.Repo} #{n} to local agent {profile.Name}";
+}
+
+// The question of the old session is lost with it; the new one asks again if it needs to.
+async Task ClearNeedsAnswerAsync(RepoDoc repo, int issue)
+{
+    try { await IssueLabels.RemoveNeedsAnswerAsync(repo.Folder, issue, CancellationToken.None); }
+    catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not clear {IssueLabels.NeedsAnswer} on {repo.Repo}#{issue}: {e.Message}"); }
 }
 
 // Every message to a worker goes through here, so the log shows what was said to which session. A local agent cannot be

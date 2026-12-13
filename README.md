@@ -42,6 +42,14 @@ The permission mode is the profile's: `full-access` (the default) lets the worke
 
 A profile's **Host** runs its sessions on another machine instead: an SSH destination from the agent user's `~/.ssh/config` (blank means this machine; `ORC_SSH_PATH` overrides the ssh binary). The host must be POSIX (macOS, Linux, or WSL behind an ssh alias — fx itself is macOS/Linux only), with fx signed in, `gh` authenticated, git and the repo's toolchain installed, the repo cloned at the profile's **Repo folder on the host**, and the working folder present. The orchestrator reaches it with key-only ssh (`BatchMode`), creates the worktree there, and runs `fx acp` over that connection; the same ssh connection forwards the orc MCP server to a loopback port on the host, so the remote fx uses the same tools, and killing the connection ends the session. A host that cannot be reached or cannot run a session yet claims nothing, and a session whose host is asleep keeps its record and resumes when the host is back. Each session records its host, repo folder and forwarded port, so cleanup and resume still find the worktree after the profile is edited or deleted.
 
+## Switching between local and cloud
+
+A session's details have **Switch to cloud** (for an agent the orchestrator runs) and **Switch to local** (for a cloud session, when the repo has an enabled agent profile with a free slot). Only pushed work moves: the new session is told to continue an existing PR or `fix/<issue>` branch. Switching to cloud starts the cloud session first, then stops the local one and keeps its worktree. Switching to local tells the cloud session to stop, then an agent profile takes the issue over, in the old worktree when one is left.
+
+## Stuck local agents
+
+A managed session with no output from its agent for 15 minutes is nudged, also in the middle of a turn. After three nudges and one more silent stretch it moves to the cloud. A session that waits for an answer, waits on another issue, or whose PR is ready or still building is left alone (a draft PR with green checks is not ready). Passes run at least every 10 minutes, so each step takes 15 to 25 minutes. A profile with two sessions moved this way, and none finishing its PR in between, is turned off; the count is kept in memory. Agents you start yourself are not checked.
+
 ## History
 
 After each pass the agent records the totals of all repos in `state`: open issues, PRs merged in the last 24 hours, open sessions and sessions that use a work slot. There is one document per UTC day (`history-yyyy-MM-dd`). A point is added when a number changes, or after an hour. A pass that could not read all of GitHub is not recorded. Once, the agent rebuilds the open and merged counts of the past 30 days from GitHub (`history-backfill`). The dashboard's History tab charts the last 30 days.
