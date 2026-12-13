@@ -144,7 +144,9 @@ public class AcpClientTests
                             // Ask for permission mid-turn; the client must pick the allow option.
                             await writer.WriteLineAsync(new JsonObject
                             {
-                                ["jsonrpc"] = "2.0", ["id"] = 99, ["method"] = "session/request_permission",
+                                ["jsonrpc"] = "2.0",
+                                ["id"] = 99,
+                                ["method"] = "session/request_permission",
                                 ["params"] = JsonNode.Parse("""{"sessionId":"sess-1","options":[{"optionId":"no","kind":"reject_once"},{"optionId":"yes","kind":"allow_once"}]}"""),
                             }.ToJsonString());
                             // The client's answer arrives on this same stream: read it here, since the
@@ -176,13 +178,16 @@ public class AcpClientTests
         private static Task Reply(StreamWriter writer, long? id, string result) =>
             writer.WriteLineAsync(new JsonObject
             {
-                ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = JsonNode.Parse(result),
+                ["jsonrpc"] = "2.0",
+                ["id"] = id,
+                ["result"] = JsonNode.Parse(result),
             }.ToJsonString());
 
         private static Task Notify(StreamWriter writer, string update) =>
             writer.WriteLineAsync(new JsonObject
             {
-                ["jsonrpc"] = "2.0", ["method"] = "session/update",
+                ["jsonrpc"] = "2.0",
+                ["method"] = "session/update",
                 ["params"] = new JsonObject { ["sessionId"] = "sess-1", ["update"] = JsonNode.Parse(update) },
             }.ToJsonString());
 

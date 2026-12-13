@@ -757,11 +757,11 @@ async Task EndLocalSessionAsync(RepoDoc repo, int issue, CloudDoc doc, bool prFi
                 await log.WriteLineAsync($"{DateTime.Now:T} could not reach {target.Describe(doc.Worktree)} to remove the worktree of {key}; it is left there for you");
             }
             else try
-            {
-                await GitWorktree.RemoveAsync(target, doc.Worktree, issue, prFinished, CancellationToken.None);
-                await log.WriteLineAsync($"{DateTime.Now:T} removed the worktree of {key} at {target.Describe(doc.Worktree)}");
-            }
-            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not remove the worktree of {key} at {target.Describe(doc.Worktree)}: {e.Message}"); }
+                {
+                    await GitWorktree.RemoveAsync(target, doc.Worktree, issue, prFinished, CancellationToken.None);
+                    await log.WriteLineAsync($"{DateTime.Now:T} removed the worktree of {key} at {target.Describe(doc.Worktree)}");
+                }
+                catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not remove the worktree of {key} at {target.Describe(doc.Worktree)}: {e.Message}"); }
         }
     }
     await orc.ForgetAsync(key);

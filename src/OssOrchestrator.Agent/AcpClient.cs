@@ -184,7 +184,9 @@ public sealed class AcpClient : IAsyncDisposable
         if (SessionId is null) throw new InvalidOperationException("no session yet");
         await RequestAsync("session/set_config_option", new JsonObject
         {
-            ["sessionId"] = SessionId, ["configId"] = configId, ["value"] = value,
+            ["sessionId"] = SessionId,
+            ["configId"] = configId,
+            ["value"] = value,
         }, TimeSpan.FromSeconds(30), ct);
     }
 
@@ -194,7 +196,8 @@ public sealed class AcpClient : IAsyncDisposable
         if (SessionId is null) throw new InvalidOperationException("no session yet");
         await RequestAsync("session/set_mode", new JsonObject
         {
-            ["sessionId"] = SessionId, ["modeId"] = modeId,
+            ["sessionId"] = SessionId,
+            ["modeId"] = modeId,
         }, TimeSpan.FromSeconds(30), ct);
     }
 

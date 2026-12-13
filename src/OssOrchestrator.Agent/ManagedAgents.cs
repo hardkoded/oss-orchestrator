@@ -418,9 +418,18 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
 
     private static AgentProfileDoc Clone(AgentProfileDoc p) => new()
     {
-        Id = p.Id, Name = p.Name, Pwd = p.Pwd, Repo = p.Repo, Model = p.Model,
-        Provider = p.Provider, Effort = p.Effort, PermissionMode = p.PermissionMode, Enabled = p.Enabled,
-        Host = p.Host, RepoFolder = p.RepoFolder, MaxLiveSessions = p.MaxLiveSessions,
+        Id = p.Id,
+        Name = p.Name,
+        Pwd = p.Pwd,
+        Repo = p.Repo,
+        Model = p.Model,
+        Provider = p.Provider,
+        Effort = p.Effort,
+        PermissionMode = p.PermissionMode,
+        Enabled = p.Enabled,
+        Host = p.Host,
+        RepoFolder = p.RepoFolder,
+        MaxLiveSessions = p.MaxLiveSessions,
     };
 
     private static string ModeOf(string? mode) => mode is "ask" or "auto" or "full-access" ? mode : "full-access";
