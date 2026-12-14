@@ -5,7 +5,7 @@ description: Work on a GitHub issue as a local worker of the issue orchestrator,
 
 # Orchestrator worker
 
-Arguments: `owner/repo` and an optional issue number. If the repo is missing, ask for it.
+Arguments: `owner/repo` and an optional issue number. If the repo is missing infer it from the current directory
 
 ## 1. Check the connection
 
