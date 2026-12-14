@@ -71,10 +71,10 @@ public static class Webhooks
             case "issues" when action is "opened" or "closed" or "reopened":
                 number = payload.GetProperty("issue").GetProperty("number").GetInt32();
                 break;
-            // Only the top-priority label: the agent changes other labels often, and must not wake for those. A dashboard
+            // Only the top-priority and needs-local labels: the agent changes other labels often, and must not wake for those. A dashboard
             // change of this label costs one extra pass.
             case "issues" when action is "labeled" or "unlabeled" && payload.TryGetProperty("label", out var label)
-                && string.Equals(label.GetProperty("name").GetString(), "top-priority", StringComparison.OrdinalIgnoreCase):
+                && label.GetProperty("name").GetString()?.ToLowerInvariant() is "top-priority" or "needs-local":
                 number = payload.GetProperty("issue").GetProperty("number").GetInt32();
                 break;
             case "pull_request" when action is not null && PullRequestActions.Contains(action):

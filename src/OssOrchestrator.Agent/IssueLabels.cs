@@ -20,6 +20,9 @@ public static class IssueLabels
     /// <summary>Set by a person, on GitHub or from the dashboard. The orchestrator takes the issue before every other one.</summary>
     public const string TopPriority = "top-priority";
 
+    /// <summary>Set by a cloud worker that asks for local help. The agent removes it once the worker has the answer.</summary>
+    public const string NeedsLocal = "needs-local";
+
     /// <summary>When the top-priority label was last added, or null when the history does not show it. Label names ignore case on GitHub.</summary>
     public static DateTimeOffset? TopPrioritySince(IEnumerable<(string Event, string Label, DateTimeOffset At)> labelHistory) =>
         labelHistory.Where(h => h.Event == "labeled" && h.Label.Equals(TopPriority, StringComparison.OrdinalIgnoreCase))
@@ -63,6 +66,10 @@ public static class IssueLabels
     /// <summary>Removes the waiting-on label once the worker has been told its blocker is done.</summary>
     public static Task RemoveWaitingOnAsync(string folder, int issue, CancellationToken ct) =>
         EditAsync(folder, issue, "--remove-label", WaitingOn, ct);
+
+    /// <summary>Removes the needs-local label once the help request is answered.</summary>
+    public static Task RemoveNeedsLocalAsync(string folder, int issue, CancellationToken ct) =>
+        EditAsync(folder, issue, "--remove-label", NeedsLocal, ct);
 
     /// <summary>Adds the blocked label, set by a dashboard Park or Release, so the orchestrator never takes the issue again. A repo may not have the label yet.</summary>
     public static async Task MarkBlockedAsync(string folder, int issue, CancellationToken ct)

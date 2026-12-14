@@ -31,6 +31,8 @@ public sealed class CloudDoc
     public string? AcpSessionId { get; set; }
     /// <summary>The tail of what the agent said and did, as the dashboard shows it. Only kept for managed sessions.</summary>
     public string? Transcript { get; set; }
+    /// <summary>The newest request of a cloud worker for local help (see HelpDesk).</summary>
+    public HelpDoc? Help { get; set; }
 }
 
 /// <summary>Starts cloud sessions by firing the routine, and sends messages to running ones.</summary>
@@ -49,12 +51,18 @@ public static class CloudSessions
             ?? Environment.GetEnvironmentVariable("ORC_ROUTINE_TOKEN")
             ?? throw new InvalidOperationException("ORC_ROUTINE_TOKEN is not set");
 
+        // A broken help file must not stop a launch; the pass logs it.
+        string? help = null;
+        try { help = HelpRequest.Note(repo, HelpRequest.Load(HelpRequest.DefaultPath)); }
+        catch (Exception e) when (e is IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { }
+        note = string.Join(' ', new[] { note, help }.Where(part => part is not null));
+
         using var http = new System.Net.Http.HttpClient();
         using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Post, RoutineFireUrl);
         req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         req.Headers.Add("anthropic-beta", "experimental-cc-routine-2026-04-01");
         req.Headers.Add("anthropic-version", "2023-06-01");
-        req.Content = System.Net.Http.Json.JsonContent.Create(new { text = $"Repo: {repo}. Issue #{issue}.{(note is null ? "" : $" {note}")}" });
+        req.Content = System.Net.Http.Json.JsonContent.Create(new { text = $"Repo: {repo}. Issue #{issue}. {note}".TrimEnd() });
 
         using var res = await http.SendAsync(req, ct);
         var body = await res.Content.ReadAsStringAsync(ct);

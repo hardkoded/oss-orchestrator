@@ -38,7 +38,8 @@
     (string? Url, string Text) Primary(SessionNode n) => n.Group switch
     {
         SessionGroup.ReadyToMerge when n.Session.PrUrl is not null => (n.Session.PrUrl, "Review PR"),
-        SessionGroup.NeedsAnswer => (n.Session.CloudSessionUrl, "Answer"),
+        // A help request is answered here, in the session's details, not in the cloud session.
+        SessionGroup.NeedsAnswer when !n.Session.HelpAsking => (n.Session.CloudSessionUrl, "Answer"),
         _ => (n.Session.CloudSessionUrl, "Open session"),
     };
     (string Text, bool Nobody) BlockerText(IssueStatus? i) => i switch
@@ -580,6 +581,18 @@
                         <h3>Question</h3>
                         <p class="question">@s.Question</p>
                         <p class="sub">Answer in the local agent's session.</p>
+                    }
+                    @if (s.HelpAsking)
+                    {
+                        var helpWaits = Model.IsPending(s.Repo, s.Issue, "help_approve", "help_decline");
+                        <h3>Local help</h3>
+                        <p class="question">The cloud agent asks to run <code>@s.Help</code> on your machine. It runs the code of its branch.</p>
+                        <button class="quiet" form="act" name="cmd" value="help_approve|@s.Repo|@s.Issue" disabled="@helpWaits">@(helpWaits ? "Waiting for the agent" : "Approve")</button>
+                        <button class="quiet" form="act" name="cmd" value="help_decline|@s.Repo|@s.Issue" disabled="@helpWaits">Decline</button>
+                    }
+                    else if (s.Help is not null)
+                    {
+                        <p class="chip">local help: @s.Help</p>
                     }
                     @if (SessionGroups.MayBeStuck(s, now)) { <p class="chip warn">⚠ No PR yet. It may be stuck.</p> }
                     @if (n.InCycle) { <p class="chip bad">⚠ These sessions wait on each other.</p> }

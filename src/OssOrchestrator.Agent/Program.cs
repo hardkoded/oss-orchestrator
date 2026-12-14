@@ -58,6 +58,8 @@ catch (Exception e)
 // The local agents the orchestrator runs itself over ACP (see ManagedAgents). Started each pass for the enabled
 // profiles in the database; mcpUrl is null when the MCP server did not start, so their sessions get no orc tools then.
 var managed = new ManagedAgents(orc, mcpUrl, log);
+var helpHost = new HelpHost(orc, log, SendToSessionAsync);
+var helpDesk = new HelpDesk(helpHost);
 
 while (true)
 {
@@ -94,6 +96,7 @@ while (true)
                 "message" => await MessageAsync(config, cmd),
                 "to_cloud" => await ToCloudAsync(config, cmd.Repo, cmd.Issue),
                 "to_local" => await ToLocalAsync(config, cmd.Repo, cmd.Issue),
+                "help_approve" or "help_decline" => HelpDesk.Decide(config, cmd, cmd.Type == "help_approve"),
                 "prioritize" or "unprioritize" => await PrioritizeAsync(config, cmd, dryRun, log),
                 _ => Applier.Apply(config, cmd),
             };
@@ -288,12 +291,15 @@ while (true)
             }
         }
 
+        // Cloud workers that ask for local help. Only a request in a comment by the workers' own account counts.
+        if (workerLogins.Count > 0) await HelpAsync(config, shown, prs);
+
         // A session that waits on a human frees its slot: it asked a question, or its PR is ready or still building (no
         // failed check, no conflict). The slot comes back when the answer arrives or the PR goes red or conflicts again, so the total
         // can go above the limit, but no new issue is taken at config.MaxSessions. A session that waits on another issue or PR does
         // not count there either.
         var freed = shown.Where(s => Planner.FreesSlot(s.Status, prs.GetValueOrDefault(s.Repo)?.FirstOrDefault(p => p.Issue == s.Issue))).ToList();
-        var ready = freed.Count(s => s.Status is not ("blocked" or "waiting"));
+        var ready = freed.Count(s => s.Status is not ("blocked" or "waiting" or "help-asking" or "helping"));
         var running = shown.Count - freed.Count;
 
         // Free the in-progress label when the issue's PR is merged or closed. Only when this pass read both the open
@@ -608,6 +614,8 @@ while (true)
                     Host = doc?.Host,
                     Transcript = doc?.Transcript,
                     Question = sess.Status == "blocked" ? doc?.Question : null,
+                    Help = HelpDesk.StatusFor(doc?.Help) is null ? null : doc!.Help!.Name,
+                    HelpAsking = HelpDesk.StatusFor(doc?.Help) == "help-asking",
                     StartedAt = StartedAt(config, sess),
                 };
             }).ToList(),
@@ -943,6 +951,39 @@ async Task<bool> SendToSessionAsync(ConfigDoc config, SessionInfo sess, string t
     else if (!await CloudSessions.SendAsync(sess.CloudSessionId, text, CancellationToken.None)) return false;
     await log.WriteLineAsync($"{DateTime.Now:T} sent to {key} (session {sess.CloudSessionId}): {text}");
     return true;
+}
+
+// Moves each help request one step on, and marks the sessions that wait for one.
+async Task HelpAsync(ConfigDoc config, List<SessionInfo> shown, IReadOnlyDictionary<string, IReadOnlyList<PrInfo>> prs)
+{
+    IReadOnlyDictionary<string, HelpKind> kinds;
+    try { kinds = HelpRequest.Load(HelpRequest.DefaultPath); }
+    catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read {HelpRequest.DefaultPath}: {e.Message}"); return; }
+    var labelled = new HashSet<string>();
+    foreach (var repo in config.Repos.Where(r => kinds.Values.Any(k => k.Repo == r.Repo)))
+    {
+        try
+        {
+            foreach (var number in await github.IssuesWithLabelAsync(repo.Folder, IssueLabels.NeedsLocal, CancellationToken.None))
+                labelled.Add($"{repo.Repo}#{number}");
+        }
+        catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read {IssueLabels.NeedsLocal} of {repo.Repo}: {e.Message}"); }
+    }
+    if (dryRun)
+    {
+        foreach (var key in labelled) await log.WriteLineAsync($"{DateTime.Now:T} [dry-run] would handle the help request of {key}");
+        return;
+    }
+    helpHost.Config = config;
+    if (await helpDesk.PassAsync(config, shown, labelled, kinds, workerLogins,
+            s => prs.GetValueOrDefault(s.Repo)?.FirstOrDefault(p => p.Issue == s.Issue)?.Number))
+        await db.SaveConfigAsync(config);
+    for (var i = 0; i < shown.Count; i++)
+    {
+        var help = config.Repos.First(r => r.Repo == shown[i].Repo).Cloud.GetValueOrDefault(shown[i].Issue.ToString())?.Help;
+        // A question to the user comes first.
+        if (shown[i].Status != "blocked" && HelpDesk.StatusFor(help) is { } status) shown[i] = shown[i] with { Status = status };
+    }
 }
 
 // The login is looked up again each pass until it is known.

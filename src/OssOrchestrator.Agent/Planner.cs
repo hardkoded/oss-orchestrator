@@ -27,9 +27,9 @@ public static class Planner
     /// <summary>Hard limit on the sessions in Total, and the highest value the dashboard can set for max sessions.</summary>
     public const int GlobalCap = 20;
 
-    /// <summary>A session waits on a human, on another issue or on CI, so it does not hold a slot, when it asked a question (blocked), when it waits on a blocker (waiting) or when its open PR is ready or still building (not a draft, no failed check, and GitHub says it can merge).</summary>
+    /// <summary>A session waits on a human, on another issue or on CI, so it does not hold a slot, when it asked a question (blocked), when it waits on a blocker (waiting) or on local help, or when its open PR is ready or still building (not a draft, no failed check, and GitHub says it can merge).</summary>
     public static bool FreesSlot(string sessionStatus, PrInfo? pr) =>
-        sessionStatus is "blocked" or "waiting" || pr is { Status: "ready" or "building", IsDraft: false, Mergeable: "MERGEABLE" };
+        sessionStatus is "blocked" or "waiting" or "help-asking" or "helping" || pr is { Status: "ready" or "building", IsDraft: false, Mergeable: "MERGEABLE" };
 
     /// <summary>A session that waits on another issue or PR does not count toward max sessions. Every other session does.</summary>
     public static bool CountsTowardMax(string sessionStatus) => sessionStatus != "waiting";

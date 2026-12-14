@@ -30,6 +30,8 @@ public static class Activity
             "message" => $"Message {issue}",
             "to_cloud" => $"Switch {issue} to cloud",
             "to_local" => $"Switch {issue} to local",
+            "help_approve" => $"Approve local help for {issue}",
+            "help_decline" => $"Decline local help for {issue}",
             "prioritize" => $"Make {issue} top priority",
             "unprioritize" => $"Remove top priority from {issue}",
             "refresh" => "Check now",

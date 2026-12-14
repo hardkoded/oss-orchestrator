@@ -162,6 +162,10 @@ public sealed class SessionStatus
     public bool Local { get; set; }
     /// <summary>What a local agent asked, while it waits for the answer.</summary>
     public string? Question { get; set; }
+    /// <summary>The kind of local help the session asked for, while it waits for it.</summary>
+    public string? Help { get; set; }
+    /// <summary>True while the help request waits for the user's approval.</summary>
+    public bool HelpAsking { get; set; }
     /// <summary>When the agent launched the session. Null for one it did not launch.</summary>
     public DateTimeOffset? StartedAt { get; set; }
     /// <summary>True for a local session the orchestrator started over ACP. It can be sent to.</summary>

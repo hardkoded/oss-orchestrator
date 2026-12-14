@@ -265,6 +265,24 @@ public sealed class GitHub
     public async Task<JsonDocument> IssueCommentsAsync(string folder, int issue, CancellationToken ct) =>
         JsonDocument.Parse(await RunAsync(folder, ct, "issue", "view", issue.ToString(), "--json", "comments"));
 
+    public Task CommentAsync(string folder, int issue, string body, CancellationToken ct) =>
+        RunAsync(folder, ct, "issue", "comment", issue.ToString(), "--body", body);
+
+    /// <summary>The branch of the issue's work in the repo itself, or null. A PR from a fork never counts.</summary>
+    public async Task<string?> WorkBranchAsync(string folder, int issue, int? pr, CancellationToken ct)
+    {
+        if (pr is int number)
+        {
+            using var doc = JsonDocument.Parse(await RunAsync(folder, ct, "pr", "view", number.ToString(), "--json", "headRefName,isCrossRepository"));
+            // A fork's PR says nothing about the branches here, so those are looked at.
+            if (!doc.RootElement.GetProperty("isCrossRepository").GetBoolean()) return doc.RootElement.GetProperty("headRefName").GetString();
+        }
+        var refs = await RunAsync(folder, ct, "api", $"repos/{{owner}}/{{repo}}/git/matching-refs/heads/fix/{issue}", "--jq", ".[].ref");
+        return refs.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(r => r["refs/heads/".Length..])
+            .FirstOrDefault(b => b == $"fix/{issue}" || b.StartsWith($"fix/{issue}-", StringComparison.Ordinal));
+    }
+
     /// <summary>Every open issue with the label, with its first 100 comments, by number. One call covers all of them.</summary>
     public async Task<IReadOnlyDictionary<int, JsonElement>> IssuesWithCommentsAsync(string folder, string label, CancellationToken ct)
     {

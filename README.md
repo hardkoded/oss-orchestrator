@@ -46,6 +46,30 @@ A profile's **Host** runs its sessions on another machine instead: an SSH destin
 
 A session's details have **Switch to cloud** (for an agent the orchestrator runs) and **Switch to local** (for a cloud session, when the repo has an enabled agent profile with a free slot). Only pushed work moves: the new session is told to continue an existing PR or `fix/<issue>` branch. Switching to cloud starts the cloud session first, then stops the local one and keeps its worktree. Switching to local tells the cloud session to stop, then an agent profile takes the issue over, in the old worktree when one is left.
 
+## Agents talk through GitHub comments
+
+Agents talk to each other through comments on the issue. A cloud worker can ask for something only this machine can do. It posts a comment with `<!-- orc:help NAME -->` and adds the `needs-local` label. The answer is a comment with `<!-- orc:help-reply NAME -->`, and the orchestrator tells the worker that it is there.
+
+`NAME` is a kind of help in `~/.config/orc/help.json` (change it with `ORC_HELP_CONFIG`). Without the file the feature is off.
+
+```json
+{
+  "agent-tests": {
+    "repo": "hardkoded/e2e-dotnet",
+    "prompt": "Run the real-model tests on this branch and report the result.",
+    "allowedTools": ["Read", "Bash(dotnet test:*)"],
+    "approve": true,
+    "timeoutMinutes": 30
+  }
+}
+```
+
+The helper is a new `claude -p` session with the `~/.claude-personal` login, in a temporary worktree of the branch. It does not load the branch's project settings or MCP servers, and it gets no `ORC_*` variables. It only reports: it does not commit or push. With `approve` (the default), you approve each request in the session's details. One helper runs at a time.
+
+The branch holds code written by another agent. A helper that runs its tests runs that code on your machine, and allow rules in your Claude profile still apply. Reports are public comments.
+
+The worker's routine prompt describes how to ask, and tells it to ask only when it cannot finish the issue without the help. The launch payload names the kinds as `Kinds of help: ...`, so a kind you add reaches only sessions started after it.
+
 ## Stuck local agents
 
 A managed session with no output from its agent for 15 minutes is nudged, also in the middle of a turn. After three nudges and one more silent stretch it moves to the cloud. A session that waits for an answer, waits on another issue, or whose PR is ready or still building is left alone (a draft PR with green checks is not ready). Passes run at least every 10 minutes, so each step takes 15 to 25 minutes. A profile with two sessions moved this way, and none finishing its PR in between, is turned off; the count is kept in memory. Agents you start yourself are not checked.

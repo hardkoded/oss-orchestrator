@@ -51,7 +51,8 @@ public static class SessionGroups
     /// <summary>The first rule that matches wins: a question, then a blocker, then the state of the PR.</summary>
     public static SessionGroup Of(SessionStatus s) => s.Status switch
     {
-        "blocked" => SessionGroup.NeedsAnswer,
+        "blocked" or "help-asking" => SessionGroup.NeedsAnswer,
+        "helping" => SessionGroup.Working,
         "waiting" => SessionGroup.Waiting,
         _ => s.PrStatus switch
         {
