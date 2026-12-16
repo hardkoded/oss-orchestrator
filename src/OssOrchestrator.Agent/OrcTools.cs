@@ -167,10 +167,10 @@ public sealed class OrcTools(OrcContext orc)
         [Description("The issue number of this session.")] int? issue = null,
         CancellationToken ct = default)
     {
-        // Both are optional only so that a missing one gives a hint instead of the SDK's argument error.
+        // Both are optional only so that a missing one gives a hint instead of the SDK's argument error. The hint is a result, not an error, so it is not logged as a failure.
         if (repo is null || issue is null)
-            return Task.FromException<string>(new McpException(
-                "get_messages needs the repo (owner/name) and the issue number of your session, for example repo \"o/a\" and issue 7. They are the ones you used with claim_issue."));
+            return Task.FromResult(
+                "get_messages needs the repo (owner/name) and the issue number of your session, for example repo \"o/a\" and issue 7. They are the ones you used with claim_issue. Call it again with both.");
         // A worker polls until its PR is merged, and the pass that sees the merge ends the session first. So this is no error.
         return RunSessionAsync(repo, issue.Value, ct, (_, session) =>
         {

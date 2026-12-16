@@ -35,15 +35,16 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     private const int TranscriptCap = 12000;
 
     /// <summary>Sent after a resume: the interrupted turn is not continued by fx on its own.</summary>
-    private const string ResumePrompt =
-        "The orchestrator restarted and your previous turn was interrupted. Continue working on this issue. " +
-        "If you were waiting for my reply to a question, do not proceed without it: restate the question if needed and wait.";
+    private static string ResumePrompt(string key) =>
+        $"The orchestrator restarted and your previous turn was interrupted. Continue working on this issue ({key}). " +
+        "If you were waiting for my reply to a question, do not proceed without it: restate the question if needed and wait. " +
+        $"When you call get_messages, pass repo and issue of {key}.";
 
     /// <summary>Sent by the watchdog to a live session that has gone silent with nothing to wait for.</summary>
-    private const string IdlePrompt =
+    private static string IdlePrompt(string key) =>
         "You seem stuck — no output for a while. If a command hangs, stop it. If you were in the middle of work, continue. " +
         "If you are waiting for my reply to a question, restate it if needed and wait. If you wait on other issues, keep checking them with get_messages. " +
-        "If your PR is ready and you wait for it to merge or close, keep polling get_messages.";
+        $"If your PR is ready and you wait for it to merge or close, keep polling get_messages. Pass repo and issue of {key} to it.";
 
     private static readonly TimeSpan StuckAfter = TimeSpan.FromMinutes(15);
     private const int MaxNudges = 3;
@@ -118,7 +119,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             lock (_gate) { _lastActivity[key] = now; if (action == StuckAction.Nudge) _idleNudges[key] = nudges + 1; }
             if (action == StuckAction.Move) { stuck.Add(key); continue; }
             // Without steering a prompt waits for the turn to end, where it would be out of date. It still counts.
-            if (!client.Busy || client.SupportsSteering) client.Send(IdlePrompt);
+            if (!client.Busy || client.SupportsSteering) client.Send(IdlePrompt(key));
             await log.WriteLineAsync($"{DateTime.Now:T} {key} has been silent with nothing to wait for; nudge {nudges + 1} of {MaxNudges}");
             orc.Changed();
         }
@@ -368,7 +369,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 _transcripts[key] = buffer;
             }
             // The turn that was running when the old process died does not restart by itself, so say what happened.
-            client.Send(ResumePrompt);
+            client.Send(ResumePrompt(key));
             ResetActivity(key);
             orc.Changed();
             await log.WriteLineAsync($"{DateTime.Now:T} resumed managed local agent {profile.Name} on {key}");

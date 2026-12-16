@@ -79,10 +79,9 @@ public class LocalAgentTests
     {
         var tools = new OrcTools(Context(Repo()));
 
-        var e = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => tools.GetMessagesAsync());
-        Assert.Contains("needs the repo", e.Message);
-        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => tools.GetMessagesAsync("o/a"));
-        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => tools.GetMessagesAsync(issue: 7));
+        Assert.Contains("needs the repo", await tools.GetMessagesAsync());
+        Assert.Contains("needs the repo", await tools.GetMessagesAsync("o/a"));
+        Assert.Contains("needs the repo", await tools.GetMessagesAsync(issue: 7));
     }
 
     [Fact]
