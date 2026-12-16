@@ -161,13 +161,18 @@ public sealed class OrcTools(OrcContext orc)
             return $"{repo}#{issue} is {status}.";
         });
 
-    [McpServerTool(Name = "get_messages"), Description("Returns the new messages of the orchestrator for this session (red build, conflict, new comments, blockers done) and removes them.")]
+    [McpServerTool(Name = "get_messages"), Description("Returns the new messages of the orchestrator for this session (red build, conflict, new comments, blockers done) and removes them. Always pass repo and issue.")]
     public Task<string> GetMessagesAsync(
-        [Description("owner/name")] string repo,
-        int issue,
-        CancellationToken ct = default) =>
+        [Description("owner/name")] string? repo = null,
+        [Description("The issue number of this session.")] int? issue = null,
+        CancellationToken ct = default)
+    {
+        // Both are optional only so that a missing one gives a hint instead of the SDK's argument error.
+        if (repo is null || issue is null)
+            return Task.FromException<string>(new McpException(
+                "get_messages needs the repo (owner/name) and the issue number of your session, for example repo \"o/a\" and issue 7. They are the ones you used with claim_issue."));
         // A worker polls until its PR is merged, and the pass that sees the merge ends the session first. So this is no error.
-        RunSessionAsync(repo, issue, ct, (_, session) =>
+        return RunSessionAsync(repo, issue.Value, ct, (_, session) =>
         {
             if (session.Messages.Count == 0) return Task.FromResult("No new messages.");
             var text = string.Join("\n", session.Messages);
@@ -176,6 +181,7 @@ public sealed class OrcTools(OrcContext orc)
         },
         ended: $"{repo}#{issue} has no local session. It ends when the PR is merged or closed, the issue is closed or the user parks it. " +
             "Check them, then stop calling get_messages. If the PR is merged or closed, remove your worktree. If you never claimed it, check the number.");
+    }
 
     /// <summary>Runs an action on the local session of an issue and saves the session when the action changed it.</summary>
     private Task<string> RunSessionAsync(string repo, int issue, CancellationToken ct, Func<RepoDoc, CloudDoc, Task<string>> action, string? ended = null) =>

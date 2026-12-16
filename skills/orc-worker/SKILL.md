@@ -34,7 +34,7 @@ Do not edit the `needs-answer`, `waiting-on` or `in-progress` labels yourself.
 
 ## 4. Read messages
 
-The orchestrator cannot send you anything. Call `get_messages` after you open the PR, then every few minutes (with `/loop` if your tool has it) until the PR is merged or closed, and while you are blocked.
+The orchestrator cannot send you anything. Call `get_messages` (with the same `repo` and `issue` you gave `claim_issue`) after you open the PR, then every few minutes (with `/loop` if your tool has it) until the PR is merged or closed, and while you are blocked.
 
 ## 5. Finish
 

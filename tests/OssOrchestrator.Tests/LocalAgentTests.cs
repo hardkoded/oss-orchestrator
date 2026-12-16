@@ -75,6 +75,17 @@ public class LocalAgentTests
     }
 
     [Fact]
+    public async Task Messages_without_a_repo_or_issue_say_what_is_missing()
+    {
+        var tools = new OrcTools(Context(Repo()));
+
+        var e = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => tools.GetMessagesAsync());
+        Assert.Contains("needs the repo", e.Message);
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => tools.GetMessagesAsync("o/a"));
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => tools.GetMessagesAsync(issue: 7));
+    }
+
+    [Fact]
     public async Task A_pass_ends_a_session_without_a_tool_waiting()
     {
         var orc = Context(Repo(), sessions: [(7, new CloudDoc { Local = true }), (8, new CloudDoc { Local = true })]);
