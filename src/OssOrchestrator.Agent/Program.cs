@@ -481,6 +481,8 @@ while (true)
             // A repo whose PR list failed to load says nothing about its PRs: keep what is remembered.
             if (!prs.TryGetValue(sess.Repo, out var repoPrs)) continue;
             var pr = repoPrs.FirstOrDefault(p => p.Issue == sess.Issue);
+            // With conflict messages off, a conflicted PR is left alone. Its memory is kept, so turning the flag on does not repeat a message already sent.
+            if (!config.ConflictMessages && pr?.Status == "conflicted") continue;
             // A red build waits until every check has finished, so the worker gets one message with the whole result.
             // A PR whose mergeable is still UNKNOWN keeps its memory: the sweep above (or the next pass) settles it.
             if (!ConflictSweep.ShouldNotify(pr, nudged.GetValueOrDefault(nudgeKey), DateTimeOffset.UtcNow, nudgeEvery))

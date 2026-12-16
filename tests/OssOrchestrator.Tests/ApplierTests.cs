@@ -30,4 +30,16 @@ public class ApplierTests
         Assert.Equal((10, 6), (config.MaxSessions, config.MaxTotal));
         Assert.NotNull(OssOrchestrator.Web.Activity.Problem(new OssOrchestrator.Web.Data.CommandDoc { Result = result }));
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Conflict_messages_follow_the_command_value(bool on)
+    {
+        var config = new ConfigDoc { ConflictMessages = !on };
+
+        Applier.Apply(config, new CommandDoc { Type = "conflict_messages", Value = JsonSerializer.SerializeToElement(on) });
+
+        Assert.Equal(on, config.ConflictMessages);
+    }
 }

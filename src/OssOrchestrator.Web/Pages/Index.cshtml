@@ -260,6 +260,18 @@
                     <button form="act" name="cmd" value="sessions|||@(config.MaxSessions + 1)" aria-label="More max sessions" disabled="@(limitWaits || config.MaxSessions >= 20)">+</button>
                 </div>
             }
+            @if (config is not null)
+            {
+                var conflictWaits = Model.IsPending(null, null, "conflict_messages");
+                <div class="repo">
+                    <b>Conflict messages</b>
+                    <span class="sub">Tell workers when their PR has merge conflicts</span>
+                    <button class="switch" role="switch" aria-checked="@(config.ConflictMessages ? "true" : "false")" aria-label="Send conflict messages to workers"
+                            form="act" name="cmd" value="conflict_messages|||@(config.ConflictMessages ? "false" : "true")" disabled="@conflictWaits">
+                        <span>@(conflictWaits ? "Waiting for the agent" : "Send messages")</span><i></i>
+                    </button>
+                </div>
+            }
             @if (state?.McpUrl is { } mcp)
             {
                 <div class="repo mcp">

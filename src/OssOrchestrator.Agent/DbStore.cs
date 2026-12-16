@@ -26,6 +26,8 @@ public sealed class ConfigDoc
     public int MaxTotal { get; set; } = 6;
     /// <summary>Limit on all sessions, freed ones included.</summary>
     public int MaxSessions { get; set; } = 20;
+    /// <summary>Tell a worker when its PR has merge conflicts. Off when something else, such as GitHub Copilot, resolves them.</summary>
+    public bool ConflictMessages { get; set; } = true;
     public List<RepoDoc> Repos { get; set; } = [];
 }
 
