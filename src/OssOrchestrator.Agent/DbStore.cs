@@ -274,6 +274,8 @@ public sealed class DbStore(Container config, Container commands, Container stat
     {
         var client = new CosmosClient(endpoint, key, new CosmosClientOptions
         {
+            // Direct mode needs the 16xxx ports, which some networks block. Gateway uses HTTPS on 443 only.
+            ConnectionMode = ConnectionMode.Gateway,
             UseSystemTextJsonSerializerWithOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase },
         });
         var db = client.GetDatabase("orc");
