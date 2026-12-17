@@ -38,6 +38,7 @@ Every PR gets one artifact named summary, so a reviewer understands it in ten se
 2. What the PR solves, and the tool or technique used to implement it.
 
 Publish it with: gh pr-artifact publish PR-URL 'summary.md#summary'
+Run it as its own command, never in the same command line as gh pr checks or anything else, so its output is not mixed with theirs.
 A successful publish prints one tab-separated line: created or updated, the artifact number, summary, the file, and an empty reason. The same name updates the artifact, so it never goes stale.
 Then check it with: gh pr-artifact list PR-URL. There must be a row named summary. If the publish printed anything else, or the row is missing, copy the exact output into your final message and go on: the artifact is never a reason to block the PR.
 
