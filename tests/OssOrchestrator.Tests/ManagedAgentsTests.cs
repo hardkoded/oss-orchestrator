@@ -56,6 +56,9 @@ public class ManagedAgentsTests
         var prompt = LocalWork.Prompt(Repo(), 12);
 
         Assert.Contains("work in your own git worktree of /nowhere/a", prompt);
+        Assert.Contains("You never merge a PR.", prompt);
+        Assert.Contains("gh pr comment PR --repo o/a --body '<!-- orc:ready-to-merge SHA -->'", prompt);
+        Assert.DoesNotContain("gh pr merge", prompt);
     }
 
     [Fact]

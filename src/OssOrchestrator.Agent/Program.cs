@@ -122,6 +122,10 @@ while (true)
         var mergedLast24h = 0;
         foreach (var repo in config.Repos)
         {
+            // First, so the reads below see what was merged. A failure only leaves the PRs for a later pass.
+            // A paused repo is left as it is.
+            try { if (!repo.Paused) await github.MergeReadyPrsAsync(repo.Folder, repo.Repo, dryRun, log, CancellationToken.None); }
+            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not look for PRs to merge in {repo.Repo}: {e.Message}"); }
             // Not critical: a failed lookup only leaves this repo out of the closed-in-24h count.
             try { closedLast24h += await github.ClosedSinceAsync(repo.Folder, DateTimeOffset.UtcNow.AddHours(-24), CancellationToken.None); }
             catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read closed issues of {repo.Repo}: {e.Message}"); }

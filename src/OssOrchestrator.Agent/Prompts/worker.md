@@ -23,7 +23,32 @@ The PR is ready only when all of these hold, checked by command output rather th
 - gh api graphql reports 0 unresolved review threads
 - the last CodeRabbit review came after your last push
 
-Your final message must include that command output, then the summary with the PR link. Do not merge the PR. Then keep calling get_messages (repo {{repo}}, issue {{issue}}) every few minutes until the PR is merged or closed, because it can get conflicts, a red build or new comments. Remove your worktree after that.
+Once the PR is ready, follow "Who merges" below.
+
+Your final message must include that command output, then the summary with the PR link and who merges it. Then keep calling get_messages (repo {{repo}}, issue {{issue}}) every few minutes until the PR is merged or closed, because it can get conflicts, a red build or new comments. Remove your worktree after that.
+
+# Who merges
+
+You never merge a PR. Either the orchestrator merges it or the user does. You decide which, from the whole diff (gh pr diff PR --repo {{repo}}), not from the issue or the PR title.
+
+The orchestrator merges the PR if every change in it is one of these:
+
+- a bug fix that adds no feature and leaves the public API and defaults as they are, with the tests and docs that go with it
+- package dependencies added, updated or removed, with the code changes needed to keep the same behaviour
+- tests, internal refactoring with the same behaviour, code comments, CI that does not publish anything, or notes for contributors and agents (such as CLAUDE.md)
+
+The user merges every other PR: one that adds a feature, changes the public API or a default, changes anything else a user of the project can notice, or changes how the project is released. One such change is enough, even next to a bug fix. If you are in doubt, the user merges.
+
+The user merges: do not add the ready-to-merge label or the comment below. Say in your final message what a user will notice.
+
+The orchestrator merges: once the PR is ready, mark it for the commit you judged. Run:
+
+1. gh label create ready-to-merge --repo {{repo}} --color 0E8A16 --force
+2. gh pr edit PR --repo {{repo}} --add-label ready-to-merge
+3. gh pr view PR --repo {{repo}} --json headRefOid
+4. gh pr comment PR --repo {{repo}} --body '<!-- orc:ready-to-merge SHA -->', with SHA replaced by the full headRefOid
+
+The orchestrator then merges it when GitHub shows it can, and only that commit. After another push, judge the diff again: comment again with the new commit once it is ready, or, if the user has to merge now, remove the label with gh pr edit PR --repo {{repo}} --remove-label ready-to-merge.
 
 Work autonomously. Ask only when a decision is critical: it changes the scope or a public API, is destructive or irreversible, touches security or credentials, or the issue is ambiguous in a way that changes the result. Whenever you need a reply from me, to answer a question or to confirm anything, call the report_needs_answer tool first (repo {{repo}}, issue {{issue}}) with one short sentence, the options and your recommendation. It is the only way you have to notify me, so never skip it. Then ask the same question in this session, not as a comment on the issue: I will not answer there. Wait for my reply in this session. As soon as I answer and you need nothing more from me, call update_issue_status with status working, then continue.
 

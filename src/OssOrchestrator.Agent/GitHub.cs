@@ -147,6 +147,35 @@ public sealed class GitHub
         return doc.RootElement.EnumerateArray().Select(ParsePr).ToList();
     }
 
+    /// <summary>
+    /// Squash-merges the open PRs that <see cref="AutoMerge"/> allows. Each is pinned to the commit that was checked, so
+    /// a push in between makes GitHub refuse. A PR that fails is logged and left open.
+    /// </summary>
+    public async Task MergeReadyPrsAsync(string folder, string repo, bool dryRun, TextWriter log, CancellationToken ct)
+    {
+        using var list = JsonDocument.Parse(await RunAsync(folder, ct, "pr", "list", "--state", "open", "--label", AutoMerge.Label,
+            "--limit", "50", "--json", "number"));
+        foreach (var number in list.RootElement.EnumerateArray().Select(e => e.GetProperty("number").GetInt32()))
+        {
+            try
+            {
+                using var answer = JsonDocument.Parse(await RunAsync(folder, ct, "api", "graphql", "-f", $"query={AutoMerge.Query}",
+                    "-F", "owner={owner}", "-F", "name={repo}", "-F", $"number={number}"));
+                var (reason, head) = AutoMerge.Refusal(answer.RootElement);
+                if (reason is not null)
+                    await log.WriteLineAsync($"{DateTime.Now:T} not merging {repo} PR #{number}: {reason}");
+                else if (dryRun)
+                    await log.WriteLineAsync($"{DateTime.Now:T} dry run: would merge {repo} PR #{number}");
+                else
+                {
+                    await RunAsync(folder, ct, "pr", "merge", $"{number}", "--squash", "--match-head-commit", head);
+                    await log.WriteLineAsync($"{DateTime.Now:T} merged {repo} PR #{number} at {head}");
+                }
+            }
+            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not merge {repo} PR #{number}: {e.Message}"); }
+        }
+    }
+
     /// <summary>One PR by number, read again. The conflict sweep re-reads PRs whose mergeable is still UNKNOWN after a merge.</summary>
     public async Task<PrInfo> PrAsync(string folder, int number, CancellationToken ct)
     {
