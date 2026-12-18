@@ -39,6 +39,9 @@ public static class Activity
         };
     }
 
+    /// <summary>True when the agent accepted the command and does it later.</summary>
+    public static bool Queued(CommandDoc c) => c.Type == "to_local" && (c.Result?.StartsWith("queued ", StringComparison.Ordinal) ?? false);
+
     /// <summary>The agent's result, only when it says the command did not do what was asked.</summary>
     public static string? Problem(CommandDoc c) =>
         c.Result is { } result && Problems.Any(p => result.StartsWith(p, StringComparison.OrdinalIgnoreCase)) ? result : null;

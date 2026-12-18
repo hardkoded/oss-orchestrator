@@ -168,6 +168,10 @@ public sealed class SessionStatus
     public string? Help { get; set; }
     /// <summary>True while the help request waits for the user's approval.</summary>
     public bool HelpAsking { get; set; }
+    /// <summary>True while a cloud session waits for a free local slot.</summary>
+    public bool LocalQueued { get; set; }
+    /// <summary>Why the queued move to local failed.</summary>
+    public string? LocalMoveError { get; set; }
     /// <summary>When the agent launched the session. Null for one it did not launch.</summary>
     public DateTimeOffset? StartedAt { get; set; }
     /// <summary>True for a local session the orchestrator started over ACP. It can be sent to.</summary>

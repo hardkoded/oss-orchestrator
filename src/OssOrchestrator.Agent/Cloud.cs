@@ -33,6 +33,10 @@ public sealed class CloudDoc
     public string? Transcript { get; set; }
     /// <summary>The newest request of a cloud worker for local help (see HelpDesk).</summary>
     public HelpDoc? Help { get; set; }
+    /// <summary>When the user asked to move this cloud session to local while every local slot was taken. It moves when one frees up.</summary>
+    public DateTimeOffset? LocalQueuedAt { get; set; }
+    /// <summary>Why a queued move to local failed, until the user tries again.</summary>
+    public string? LocalMoveError { get; set; }
 }
 
 /// <summary>Starts cloud sessions by firing the routine, and sends messages to running ones.</summary>

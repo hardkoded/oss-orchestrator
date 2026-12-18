@@ -8,6 +8,38 @@ public class ManagedAgentsTests
     private static RepoDoc Repo() => new() { Repo = "o/a", Folder = "/nowhere/a" };
 
     [Fact]
+    public void Moves_queued_for_local_run_the_longest_waiting_first()
+    {
+        var repo = Repo();
+        var at = DateTimeOffset.UtcNow;
+        repo.Cloud["1"] = new CloudDoc { LocalQueuedAt = at };
+        repo.Cloud["2"] = new CloudDoc { LocalQueuedAt = at.AddMinutes(-5) };
+        repo.Cloud["3"] = new CloudDoc();
+        repo.Cloud["4"] = new CloudDoc { Local = true, LocalQueuedAt = at };
+
+        var queued = ManagedAgents.QueuedForLocal(new ConfigDoc { Repos = [repo] });
+
+        Assert.Equal([2, 1], queued.Select(q => q.Issue));
+    }
+
+    [Fact]
+    public void A_profile_is_full_at_its_live_session_limit()
+    {
+        var profile = new AgentProfileDoc { Id = "p", MaxLiveSessions = 2 };
+        var mine = new CloudDoc { Managed = true, ProfileId = "p" };
+        var other = new CloudDoc { Managed = true, ProfileId = "q" };
+
+        Assert.True(ManagedAgents.HasFreeSlot(profile, [mine, other]));
+        Assert.False(ManagedAgents.HasFreeSlot(profile, [mine, mine]));
+    }
+
+    [Theory]
+    [InlineData("to_local", "queued o/a #3 for local: no free slot", true)]
+    [InlineData("message", "queued message for o/a #3", false)]
+    public void Only_a_move_to_local_shows_as_queued(string type, string result, bool expected) =>
+        Assert.Equal(expected, OssOrchestrator.Web.Activity.Queued(new OssOrchestrator.Web.Data.CommandDoc { Type = type, Result = result }));
+
+    [Fact]
     public void A_managed_prompt_works_in_the_given_worktree()
     {
         var prompt = LocalWork.Prompt(Repo(), 12, "/tmp/wts/a-12");

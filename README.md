@@ -44,7 +44,7 @@ A profile's **Host** runs its sessions on another machine instead: an SSH destin
 
 ## Switching between local and cloud
 
-A session's details have **Switch to cloud** (for an agent the orchestrator runs) and **Switch to local** (for a cloud session, when the repo has an enabled agent profile with a free slot). Only pushed work moves: the new session is told to continue an existing PR or `fix/<issue>` branch. Switching to cloud starts the cloud session first, then stops the local one and keeps its worktree. Switching to local tells the cloud session to stop, then an agent profile takes the issue over, in the old worktree when one is left.
+A session's details have **Switch to cloud** (for an agent the orchestrator runs) and **Switch to local** (for a cloud session, when the repo has an enabled agent profile). When every slot is taken, the move is queued: the cloud session keeps working, and it moves when a slot frees up, before any new issue is claimed. If the move then fails, it leaves the queue and the session shows why. Only pushed work moves: the new session is told to continue an existing PR or `fix/<issue>` branch. Switching to cloud starts the cloud session first, then stops the local one and keeps its worktree. Switching to local tells the cloud session to stop, then an agent profile takes the issue over, in the old worktree when one is left.
 
 ## Agents talk through GitHub comments
 

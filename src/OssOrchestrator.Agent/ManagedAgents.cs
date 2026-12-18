@@ -194,6 +194,25 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         finally { orc.Claims.Release(); }
     }
 
+    public static bool HasFreeSlot(AgentProfileDoc profile, IEnumerable<CloudDoc> sessions) =>
+        sessions.Count(s => s.Managed && s.ProfileId == profile.Id) < profile.LiveLimit;
+
+    public async Task<bool> HasFreeSlotAsync(AgentProfileDoc profile, CancellationToken ct)
+    {
+        await orc.Local.WaitAsync(ct);
+        try { return HasFreeSlot(profile, (await orc.Store.LoadLocalAsync()).Sessions.Values); }
+        finally { orc.Local.Release(); }
+    }
+
+    /// <summary>The cloud sessions that wait for a free local slot, the longest waiting first.</summary>
+    public static List<(RepoDoc Repo, int Issue)> QueuedForLocal(ConfigDoc config) =>
+        config.Repos
+            .SelectMany(r => r.Cloud.Where(kv => kv.Value is { Local: false, LocalQueuedAt: not null }),
+                (r, kv) => (Repo: r, Issue: int.Parse(kv.Key), At: kv.Value.LocalQueuedAt))
+            .OrderBy(q => q.At)
+            .Select(q => (q.Repo, q.Issue))
+            .ToList();
+
     /// <summary>Why the profile cannot take over a session now, or null when it can: it runs its live-session limit,
     /// or its machine cannot run a session. Checked before the cloud session is told to stop.</summary>
     public async Task<string?> CannotTakeOverAsync(AgentProfileDoc profile, RepoDoc settings, CancellationToken ct)
@@ -202,7 +221,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         try
         {
             var local = await orc.Store.LoadLocalAsync();
-            if (local.Sessions.Values.Count(s => s.Managed && s.ProfileId == profile.Id) >= profile.LiveLimit)
+            if (!HasFreeSlot(profile, local.Sessions.Values))
                 return $"local agent {profile.Name} has no free slot";
         }
         finally { orc.Local.Release(); }

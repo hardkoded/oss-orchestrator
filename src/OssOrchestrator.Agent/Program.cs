@@ -192,6 +192,10 @@ while (true)
         }
         if (cloudChanged) await db.SaveConfigAsync(config);
 
+        // Cloud sessions queued for local move now, after the finished sessions gave their slots back.
+        try { await MoveQueuedAsync(config, shown, finished.Keys.ToHashSet()); }
+        catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not move the sessions queued for local: {e.Message}"); }
+
         // A worker that waits on another issue or PR of its repo is told when that is merged or closed, then its label is removed.
         // Only comments by the workers' own account name the blocker. Without a known login nothing is read.
         await EnsureWorkerLoginAsync();
@@ -610,6 +614,8 @@ while (true)
                     CloudSessionId = sess.CloudSessionId,
                     CloudSessionUrl = doc is { Local: true } ? null : sess.CloudSessionUrl,
                     Local = doc?.Local ?? false,
+                    LocalQueued = doc is { Local: false, LocalQueuedAt: not null },
+                    LocalMoveError = doc?.LocalMoveError,
                     Managed = doc?.Managed ?? false,
                     ProfileId = doc?.ProfileId,
                     Worktree = doc?.Worktree,
@@ -698,6 +704,8 @@ async Task LaunchManagedAsync(ConfigDoc config)
         await log.WriteLineAsync($"{DateTime.Now:T} forgot {key}: its local agent profile is deleted (worktree kept{(doc.Worktree is null ? "" : $" at {doc.Worktree}")})");
     }
 
+    // Slots that queued moves wait for are not filled with new issues.
+    var reserved = ManagedAgents.QueuedForLocal(config).GroupBy(q => q.Repo.Repo).ToDictionary(g => g.Key, g => g.Count());
     foreach (var profile in profiles)
     {
         var repo = config.Repos.FirstOrDefault(r => r.Repo == profile.Repo);
@@ -727,12 +735,15 @@ async Task LaunchManagedAsync(ConfigDoc config)
             try { await managed.ResumeAsync(profile, repo, session.Key, session.Doc, CancellationToken.None); }
             catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not resume local agent {profile.Name} on {session.Key}: {e.Message}"); }
         }
-        if (!profile.Enabled || repo.Paused) continue;
+        if (!profile.Enabled) continue;
         // Fill the profile's remaining live slots, one launch at a time. LaunchAsync re-reads the saved sessions
         // and enforces the limit itself, and reports whether a session started, so a failure stops here instead
         // of being retried slot after slot in this pass.
-        var slots = profile.LiveLimit - existing.Count;
-        if (slots <= 0) continue;
+        var slots = Math.Max(profile.LiveLimit - existing.Count, 0);
+        var held = Math.Min(slots, reserved.GetValueOrDefault(repo.Repo));
+        if (held > 0) reserved[repo.Repo] -= held;
+        slots -= held;
+        if (slots == 0 || repo.Paused) continue;
         if (dryRun)
         {
             await log.WriteLineAsync($"{DateTime.Now:T} [dry-run] local agent {profile.Name} would claim the next free {(slots == 1 ? "issue" : $"{slots} issues")} of {profile.Repo}");
@@ -892,12 +903,21 @@ async Task<string> ToLocalAsync(ConfigDoc config, string? repoName, int? issue)
     if (issue is not int n) return "missing issue number";
     if (repo.Cloud.GetValueOrDefault(n.ToString()) is not { Local: false } tracked)
         return $"could not move {repo.Repo} #{n} to local: it has no cloud session";
+    tracked.LocalMoveError = null;
     AgentProfileDoc? profile = null;
     var reason = "the repo has no enabled local agent";
+    var full = false;
     foreach (var candidate in (await db.LoadAgentProfilesAsync()).Where(p => p.Enabled && p.Repo == repo.Repo))
     {
-        if (await managed.CannotTakeOverAsync(candidate, repo, CancellationToken.None) is { } why) reason = why;
-        else { profile = candidate; break; }
+        if (await managed.CannotTakeOverAsync(candidate, repo, CancellationToken.None) is not { } why) { profile = candidate; break; }
+        reason = why;
+        full |= !await managed.HasFreeSlotAsync(candidate, CancellationToken.None);
+    }
+    // A full agent frees a slot by itself, so the move waits for it. The cloud session keeps working meanwhile.
+    if (profile is null && full && !dryRun)
+    {
+        tracked.LocalQueuedAt ??= DateTimeOffset.UtcNow;
+        return $"queued {repo.Repo} #{n} for local: no free slot, it moves when one frees up";
     }
     if (profile is null) return $"could not move {repo.Repo} #{n} to local: {reason}";
     if (dryRun) return $"dry run: would move {repo.Repo} #{n} to local agent {profile.Name}";
@@ -917,6 +937,34 @@ async Task<string> ToLocalAsync(ConfigDoc config, string? repoName, int? issue)
     repo.Cloud[n.ToString()] = session;
     await ClearNeedsAnswerAsync(repo, n);
     return $"moved {repo.Repo} #{n} to local agent {profile.Name}";
+}
+
+// Tries the queued moves to local, oldest first. A move that fails for another reason than full slots leaves the
+// queue, so it holds no slot, and the dashboard shows why.
+async Task MoveQueuedAsync(ConfigDoc config, List<SessionInfo> shown, IReadOnlySet<string> finishedRead)
+{
+    if (dryRun) return;
+    foreach (var (repo, n) in ManagedAgents.QueuedForLocal(config))
+    {
+        // Only a session this pass knows is still open: its issue and the finished PRs of its repo were read.
+        if (!finishedRead.Contains(repo.Repo) || !shown.Any(s => s.Repo == repo.Repo && s.Issue == n)) continue;
+        var queuedAt = repo.Cloud[n.ToString()].LocalQueuedAt;
+        string result;
+        try { result = await ToLocalAsync(config, repo.Repo, n); }
+        catch (Exception e) { result = $"could not move {repo.Repo} #{n} to local: {e.Message}"; }
+        if (result.StartsWith("queued ", StringComparison.Ordinal)) continue;
+        await log.WriteLineAsync($"{DateTime.Now:T} queued move: {result}");
+        var now = repo.Cloud[n.ToString()];
+        if (!now.Local)
+        {
+            now.LocalQueuedAt = null;
+            now.LocalMoveError = result;
+        }
+        await db.SaveConfigAsync(config);
+        if (!now.Local) continue;
+        var at = shown.FindIndex(s => s.Repo == repo.Repo && s.Issue == n);
+        shown[at] = shown[at] with { Status = shown[at].Status == "waiting" ? "waiting" : "cloud", CloudSessionId = now.Id, CloudSessionUrl = now.Url };
+    }
 }
 
 // The question of the old session is lost with it; the new one asks again if it needs to.

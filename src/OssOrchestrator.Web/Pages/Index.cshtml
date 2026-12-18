@@ -460,7 +460,7 @@
                                 <span class="meta"><time data-local datetime="@c.CreatedAt.ToString("O")">@c.CreatedAt.UtcDateTime.ToString("MM-dd HH:mm") UTC</time></span>
                                 @if (problem is not null) { <span class="error">@problem</span> }
                             </span>
-                            <span class="chip @(!c.Processed || problem is not null ? "warn" : "")">@(!c.Processed ? "Waiting for the agent" : problem is null ? "✓ Done" : "Not done")</span>
+                            <span class="chip @(!c.Processed || problem is not null ? "warn" : "")">@(!c.Processed ? "Waiting for the agent" : problem is not null ? "Not done" : Activity.Queued(c) ? "Queued" : "✓ Done")</span>
                         </li>
                     }
                 </ul>
@@ -571,6 +571,8 @@
                         @if (s.StartedAt is { } started) { <text>· started </text><time data-local datetime="@started.ToString("O")">@started.UtcDateTime.ToString("MM-dd HH:mm") UTC</time> }
                     </p>
                     @if (s.Local) { <p class="chip">local agent</p> }
+                    @if (s.LocalQueued) { <p class="chip">queued for local: waits for a free slot</p> }
+                    @if (s.LocalMoveError is not null) { <p class="chip warn">@s.LocalMoveError</p> }
                     @if (s.Managed) { <p class="chip">managed · fx ACP</p> }
                     @if (!string.IsNullOrWhiteSpace(s.Host)) { <p class="chip">@s.Host</p> }
                     @if (s.Worktree is not null) { <p class="sub">Worktree <code>@s.Worktree</code></p> }
@@ -669,9 +671,9 @@
                         }
                         else if (!s.Local && Model.Profiles.Any(p => p.Enabled && p.Repo == s.Repo))
                         {
-                            <button class="quiet" form="act" name="cmd" value="to_local|@s.Repo|@s.Issue" disabled="@moveWaits"
-                                    data-confirm="Restart #@s.Issue on a local agent? The cloud session is told to stop. Only pushed work moves.">
-                                @(moveWaits ? "Waiting for the agent" : "Switch to local")
+                            <button class="quiet" form="act" name="cmd" value="to_local|@s.Repo|@s.Issue" disabled="@(moveWaits || s.LocalQueued)"
+                                    data-confirm="Restart #@s.Issue on a local agent? The cloud session is told to stop. Only pushed work moves. With no free slot, it is queued.">
+                                @(moveWaits ? "Waiting for the agent" : s.LocalQueued ? "Queued for local" : "Switch to local")
                             </button>
                         }
                         <button class="quiet release" form="act" name="cmd" value="release|@s.Repo|@s.Issue" disabled="@releaseWaits"
