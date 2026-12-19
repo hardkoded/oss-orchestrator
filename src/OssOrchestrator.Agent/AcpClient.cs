@@ -208,8 +208,17 @@ public sealed class AcpClient : IAsyncDisposable
         EnsurePump();
     }
 
+    /// <summary>Steering messages sent and not answered yet.</summary>
+    private int _steering;
+
     /// <summary>True while a prompt turn is running.</summary>
     public bool Busy => _active is { IsCompleted: false };
+
+    /// <summary>True when no turn is running and no prompt is waiting to be sent.</summary>
+    public bool Idle
+    {
+        get { lock (_queue) return _queue.Count == 0 && _steering == 0 && _pump is null && !Busy; }
+    }
 
     /// <summary>Asks the agent to cancel the running prompt, if any.</summary>
     public void Cancel()
@@ -280,6 +289,7 @@ public sealed class AcpClient : IAsyncDisposable
             {
                 if (SupportsSteering)
                 {
+                    lock (_queue) _steering++;
                     var steering = PromptAsync(text, steer: true, CancellationToken.None);
                     _ = steering.ContinueWith(t =>
                     {
@@ -293,6 +303,8 @@ public sealed class AcpClient : IAsyncDisposable
                             }
                             else LogFault(text, t.Exception);
                         }
+                        // Counted down only after a refused message is back in the queue, so Idle has no gap.
+                        lock (_queue) _steering--;
                         _onTurnEnd?.Invoke();
                     }, TaskScheduler.Default);
                     continue;

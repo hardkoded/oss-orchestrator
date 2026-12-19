@@ -29,6 +29,8 @@ public sealed class CloudDoc
     public int? McpPort { get; set; }
     /// <summary>The ACP session id fx assigned, so the session can be resumed after an agent restart.</summary>
     public string? AcpSessionId { get; set; }
+    /// <summary>When a managed worker was asked to clean up after its PR merged (see MergeCleanup).</summary>
+    public DateTimeOffset? CleanupSentAt { get; set; }
     /// <summary>The tail of what the agent said and did, as the dashboard shows it. Only kept for managed sessions.</summary>
     public string? Transcript { get; set; }
     /// <summary>The newest request of a cloud worker for local help (see HelpDesk).</summary>

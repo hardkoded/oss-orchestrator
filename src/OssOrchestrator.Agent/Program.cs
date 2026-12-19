@@ -166,7 +166,8 @@ while (true)
             needsAnswer.GetValueOrDefault(repoName), waitingOn.GetValueOrDefault(repoName), last.GetValueOrDefault($"{repoName}#{number}")), doc.Id, doc.Url);
 
         var shown = new List<SessionInfo>();
-        // Sessions of repos whose issues were not read. They stay on the dashboard and in the limits, and are left alone otherwise.
+        // Sessions of repos whose issues were not read, and workers cleaning up after a merge. They stay on the dashboard and
+        // in the limits, and are left alone otherwise.
         var unread = new List<SessionInfo>();
         // Cloud sessions stay listed while their issue is open and has no finished PR. They take a slot each.
         var cloudChanged = false;
@@ -209,8 +210,16 @@ while (true)
                 }
                 if (!open || (done?.ContainsKey(number) ?? false))
                 {
+                    // When the finished PRs could not be read, a cleanup already asked for says the PR was merged.
+                    var merged = done is null ? doc.CleanupSentAt is not null : done.GetValueOrDefault(number)?.Status == "merged";
+                    if (doc is { Local: true, Managed: true } && !dryRun && await CleaningUpAsync(repo, number, doc, merged))
+                    {
+                        // Still working, so it stays on the dashboard and in the limits, and is left alone otherwise.
+                        unread.Add(Listed(repo.Repo, number, doc));
+                        continue;
+                    }
                     repo.Cloud.Remove(issueKey);
-                    if (doc.Local) await EndLocalSessionAsync(repo, number, doc, done?.ContainsKey(number) ?? false);
+                    if (doc.Local) await EndLocalSessionAsync(repo, number, doc, merged || (done?.ContainsKey(number) ?? false));
                     cloudChanged = true;
                     continue;
                 }
@@ -809,6 +818,29 @@ async Task LaunchManagedAsync(ConfigDoc config)
             if (!started) break;
         }
     }
+}
+
+// True while a worker with a merged PR cleans up: its session is kept until it goes idle or takes too long.
+async Task<bool> CleaningUpAsync(RepoDoc repo, int issue, CloudDoc doc, bool merged)
+{
+    var key = LocalDoc.Key(repo.Repo, issue);
+    var step = MergeCleanup.Next(merged, managed.IsLive(key), managed.IsIdle(key), doc.CleanupSentAt, DateTimeOffset.UtcNow);
+    if (step != CleanupStep.Send) return step == CleanupStep.Wait;
+    var prompt = MergeCleanup.Prompt(key);
+    if (managed.SendAsync(key, prompt) != true) return false;
+    await orc.Local.WaitAsync();
+    try
+    {
+        var local = await db.LoadLocalAsync();
+        if (!local.Sessions.TryGetValue(key, out var session)) return false;
+        // Also kept for get_messages: a worker that polls there never ends its turn, and without steering the prompt waits for that.
+        session.Messages.Add(prompt);
+        session.CleanupSentAt = doc.CleanupSentAt = DateTimeOffset.UtcNow;
+        await db.SaveLocalAsync(local);
+    }
+    finally { orc.Local.Release(); }
+    await log.WriteLineAsync($"{DateTime.Now:T} the PR of {key} is merged; asked its worker to clean up");
+    return true;
 }
 
 // Ends a local session for good: a managed session's fx process is stopped and its worktree removed. The branch

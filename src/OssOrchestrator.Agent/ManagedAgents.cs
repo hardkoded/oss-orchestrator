@@ -131,6 +131,12 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         lock (_gate) return _live.ContainsKey(key);
     }
 
+    /// <summary>True for a live session with no turn running and no prompt waiting.</summary>
+    public bool IsIdle(string key)
+    {
+        lock (_gate) return _live.TryGetValue(key, out var client) && client.Idle;
+    }
+
     /// <summary>The remembered tail of a session's messages and tool activity, or null when nothing was kept.</summary>
     public string? Transcript(string key)
     {
@@ -388,7 +394,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 _transcripts[key] = buffer;
             }
             // The turn that was running when the old process died does not restart by itself, so say what happened.
-            client.Send(ResumePrompt(key));
+            client.Send(doc.CleanupSentAt is null ? ResumePrompt(key) : MergeCleanup.Prompt(key));
             ResetActivity(key);
             orc.Changed();
             await log.WriteLineAsync($"{DateTime.Now:T} resumed managed local agent {profile.Name} on {key}");
