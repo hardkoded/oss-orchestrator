@@ -150,12 +150,38 @@ while (true)
             catch (Exception e) { errors[repo.Repo] = e.Message; }
         }
 
+        // Read only after a failed lookup, to keep what was known about the sessions it says nothing about.
+        var last = new Dictionary<string, SessionStatus>();
+        var lastUnread = false;
+        if (errors.Count > 0)
+        {
+            try { last = (await db.LoadStateAsync()).Sessions.ToDictionary(x => $"{x.Repo}#{x.Issue}"); }
+            catch (Exception e)
+            {
+                lastUnread = true;
+                await log.WriteLineAsync($"{DateTime.Now:T} could not read the last state, so it is not replaced: {e.Message}");
+            }
+        }
+        SessionInfo Listed(string repoName, int number, CloudDoc doc) => new(repoName, number, StaleSessions.Status(number,
+            needsAnswer.GetValueOrDefault(repoName), waitingOn.GetValueOrDefault(repoName), last.GetValueOrDefault($"{repoName}#{number}")), doc.Id, doc.Url);
+
         var shown = new List<SessionInfo>();
+        // Sessions of repos whose issues were not read. They stay on the dashboard and in the limits, and are left alone otherwise.
+        var unread = new List<SessionInfo>();
         // Cloud sessions stay listed while their issue is open and has no finished PR. They take a slot each.
         var cloudChanged = false;
         foreach (var repo in config.Repos)
         {
-            if (!issues.TryGetValue(repo.Repo, out var repoIssues)) continue;
+            if (!issues.TryGetValue(repo.Repo, out var repoIssues))
+            {
+                foreach (var (issueKey, doc) in repo.Cloud)
+                {
+                    var sess = Listed(repo.Repo, int.Parse(issueKey), doc);
+                    // HelpAsync does not see these, so their help state is applied here. A question to the user comes first.
+                    unread.Add(sess.Status != "blocked" && HelpDesk.StatusFor(doc.Help) is { } help ? sess with { Status = help } : sess);
+                }
+                continue;
+            }
             var listed = repoIssues.Select(i => i.Number).ToHashSet();
             var done = finished.GetValueOrDefault(repo.Repo);
             // Recovery: an in-progress issue with an open PR but no tracked session gets its session back from the PR
@@ -189,9 +215,21 @@ while (true)
                     continue;
                 }
                 // A cloud worker has no terminal to read, so it reports a question through the needs-answer label.
-                var waiting = needsAnswer.GetValueOrDefault(repo.Repo)?.Contains(number) ?? false;
-                var blocked = waitingOn.GetValueOrDefault(repo.Repo)?.Contains(number) ?? false;
-                shown.Add(new SessionInfo(repo.Repo, number, waiting ? "blocked" : blocked ? "waiting" : "cloud", doc.Id, doc.Url));
+                shown.Add(Listed(repo.Repo, number, doc));
+                // The label is set at launch. When that failed, it is set here, or a lost session could not be picked up again.
+                // Local sessions are left out: one can be released while this pass runs.
+                if (doc.Local || !repoIssues.Any(i => i.Number == number && !i.InProgress)) continue;
+                if (dryRun)
+                {
+                    await log.WriteLineAsync($"{DateTime.Now:T} [dry-run] would add {IssueLabels.InProgress} to {repo.Repo}#{number}");
+                    continue;
+                }
+                try
+                {
+                    await IssueLabels.MarkInProgressAsync(repo.Folder, number, CancellationToken.None);
+                    await log.WriteLineAsync($"{DateTime.Now:T} added {IssueLabels.InProgress} to {repo.Repo}#{number}");
+                }
+                catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not label {repo.Repo}#{number}: {e.Message}"); }
             }
         }
         if (cloudChanged) await db.SaveConfigAsync(config);
@@ -306,9 +344,12 @@ while (true)
         // failed check, no conflict). The slot comes back when the answer arrives or the PR goes red or conflicts again, so the total
         // can go above the limit, but no new issue is taken at config.MaxSessions. A session that waits on another issue or PR does
         // not count there either.
-        var freed = shown.Where(s => Planner.FreesSlot(s.Status, prs.GetValueOrDefault(s.Repo)?.FirstOrDefault(p => p.Issue == s.Issue))).ToList();
+        var all = shown.Concat(unread).ToList();
+        var freed = all.Where(s => Planner.FreesSlot(s.Status, prs.TryGetValue(s.Repo, out var open)
+            ? open.FirstOrDefault(p => p.Issue == s.Issue)
+            : StaleSessions.LastPr(last.GetValueOrDefault($"{s.Repo}#{s.Issue}")))).ToList();
         var ready = freed.Count(s => s.Status is not ("blocked" or "waiting" or "help-asking" or "helping"));
-        var running = shown.Count - freed.Count;
+        var running = all.Count - freed.Count;
 
         // Free the in-progress label when the issue's PR is merged or closed. Only when this pass read both the open
         // and the finished PRs of the repo, so a failed lookup never clears a label by mistake, and never while a session
@@ -362,11 +403,12 @@ while (true)
         var plan = Planner.Plan(new PlanInput(
             MaxTotal: config.MaxTotal,
             Running: running,
-            Total: shown.Count(s => Planner.CountsTowardMax(s.Status)),
+            Total: all.Count(s => Planner.CountsTowardMax(s.Status)),
             MaxSessions: config.MaxSessions,
             Repos: config.Repos.Select(r => new RepoSettings(r.Repo, r.Folder, r.Paused, r.Auto)).ToList(),
             IssuesByRepo: issues,
-            Ignored: config.Repos.SelectMany(r => r.Ignored.Select(n => $"{r.Repo}#{n}")).ToHashSet(),
+            // An issue with a tracked session is never launched again, also while its in-progress label is missing.
+            Ignored: config.Repos.SelectMany(r => r.Ignored.Select(n => $"{r.Repo}#{n}").Concat(r.Cloud.Keys.Select(n => $"{r.Repo}#{n}"))).ToHashSet(),
             LaunchedAt: config.Repos.SelectMany(r => r.Launched.Select(kv => ($"{r.Repo}#{kv.Key}", kv.Value)))
                 .ToDictionary(x => x.Item1, x => x.Value),
             NowMs: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
@@ -579,7 +621,7 @@ while (true)
         catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not check the managed local agents for stuck sessions: {e.Message}"); }
 
         await managed.FlushAsync(config);
-        await db.PutStateAsync(new StateDoc
+        var snapshot = new StateDoc
         {
             At = DateTimeOffset.UtcNow,
             DryRun = dryRun,
@@ -596,12 +638,14 @@ while (true)
                 OpenIssues = issues.TryGetValue(r.Repo, out var list) ? list.Count : 0,
                 Error = errors.GetValueOrDefault(r.Repo),
             }).ToList(),
-            Sessions = shown.Select(sess =>
+            Sessions = shown.Concat(unread).Select(sess =>
             {
                 // The open PR for the issue, or else its newest merged or closed PR, so finished work still shows its PR.
+                var before = last.GetValueOrDefault($"{sess.Repo}#{sess.Issue}");
                 var pr = prs.GetValueOrDefault(sess.Repo)?.FirstOrDefault(p => p.Issue == sess.Issue)
-                    ?? finished.GetValueOrDefault(sess.Repo)?.GetValueOrDefault(sess.Issue);
-                var title = issues.GetValueOrDefault(sess.Repo)?.FirstOrDefault(i => i.Number == sess.Issue)?.Title ?? "";
+                    ?? finished.GetValueOrDefault(sess.Repo)?.GetValueOrDefault(sess.Issue)
+                    ?? (prs.ContainsKey(sess.Repo) ? null : StaleSessions.LastPr(before));
+                var title = issues.GetValueOrDefault(sess.Repo)?.FirstOrDefault(i => i.Number == sess.Issue)?.Title ?? before?.Title ?? "";
                 var doc = config.Repos.FirstOrDefault(r => r.Repo == sess.Repo)?.Cloud.GetValueOrDefault(sess.Issue.ToString());
                 return new SessionStatus
                 {
@@ -609,10 +653,12 @@ while (true)
                     Issue = sess.Issue,
                     Title = title,
                     Status = sess.Status,
-                    Blockers = blockedBy.GetValueOrDefault($"{sess.Repo}#{sess.Issue}") ?? [],
+                    Blockers = blockedBy.GetValueOrDefault($"{sess.Repo}#{sess.Issue}")
+                        ?? (sess.Status == "waiting" ? before?.Blockers : null) ?? [],
                     PrNumber = pr?.Number,
                     PrUrl = pr?.Url,
                     PrConflict = pr?.Mergeable == "CONFLICTING",
+                    PrMergeable = pr?.Mergeable,
                     PrDraft = pr?.IsDraft ?? false,
                     PrStatus = pr?.Status ?? "pending",
                     CloudSessionId = sess.CloudSessionId,
@@ -647,7 +693,9 @@ while (true)
                     PrioritySince = i.PrioritySince,
                 }).ToList(),
             }).ToList(),
-        });
+        };
+        // A state built without the last one would blank what that one still knows.
+        if (!lastUnread) await db.PutStateAsync(snapshot);
         await log.WriteLineAsync($"{DateTime.Now:T} pass done: running={running} ready={ready} planned={plan.Count} errors={errors.Count}");
 
         // History comes after the state, so a failure here never delays or loses a pass.
@@ -664,7 +712,7 @@ while (true)
                 At = DateTimeOffset.UtcNow,
                 Open = issues.Values.Sum(x => x.Count),
                 Merged24h = mergedLast24h,
-                Sessions = shown.Count,
+                Sessions = all.Count,
                 Running = running,
             }, log);
     }

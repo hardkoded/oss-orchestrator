@@ -155,6 +155,8 @@ public sealed class SessionStatus
     public int? PrNumber { get; set; }
     public string? PrUrl { get; set; }
     public bool PrConflict { get; set; }
+    /// <summary>GitHub's answer, UNKNOWN while it has none. Kept for a pass that cannot read the PR.</summary>
+    public string? PrMergeable { get; set; }
     public bool PrDraft { get; set; }
     /// <summary>pending, building, ready, failed or conflicted.</summary>
     public string PrStatus { get; set; } = "pending";
@@ -360,6 +362,19 @@ public sealed class DbStore(Container config, Container commands, Container stat
     public Task MarkCommandAsync(CommandDoc cmd) => commands.UpsertItemAsync(cmd, new PartitionKey(cmd.Id));
 
     public Task PutStateAsync(StateDoc snapshot) => state.UpsertItemAsync(snapshot, new PartitionKey(snapshot.Id));
+
+    /// <summary>The state the last pass published, or an empty one before the first.</summary>
+    public async Task<StateDoc> LoadStateAsync()
+    {
+        try
+        {
+            return (await state.ReadItemAsync<StateDoc>("current", new PartitionKey("current"))).Resource;
+        }
+        catch (CosmosException e) when (e.StatusCode == HttpStatusCode.NotFound)
+        {
+            return new StateDoc();
+        }
+    }
 
     public async Task<NudgeDoc> LoadNudgesAsync()
     {
