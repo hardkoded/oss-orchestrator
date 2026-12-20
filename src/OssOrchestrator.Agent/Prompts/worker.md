@@ -34,10 +34,11 @@ You never merge a PR. Either the orchestrator merges it or the user does. You de
 The orchestrator merges the PR if every change in it is one of these:
 
 - a bug fix that adds no feature and leaves the public API and defaults as they are, with the tests and docs that go with it
+- better wording or more detail in error, warning or log messages (for example a did-you-mean hint), with no new public API, option or default, with the tests and docs that go with it
 - package dependencies added, updated or removed, with the code changes needed to keep the same behaviour
 - tests, internal refactoring with the same behaviour, code comments, CI that does not publish anything, or notes for contributors and agents (such as CLAUDE.md)
 
-The user merges every other PR: one that adds a feature, changes the public API or a default, changes anything else a user of the project can notice, or changes how the project is released. One such change is enough, even next to a bug fix. If you are in doubt, the user merges.
+The user merges every other PR: one that adds a feature, changes the public API or a default, changes anything else a user of the project can notice that the list above does not allow, or changes how the project is released. One such change is enough, even next to a bug fix. If you are in doubt, the user merges.
 
 The user merges: do not add the ready-to-merge label or the comment below. Say in your final message what a user will notice.
 

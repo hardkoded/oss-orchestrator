@@ -38,4 +38,4 @@ The orchestrator cannot send you anything. Call `get_messages` (with the same `r
 
 ## 5. Finish
 
-Give the PR link when the PR is ready. Who merges it is in the worker prompt, under "Who merges": you never merge. The orchestrator merges a PR you mark ready-to-merge (only bug fixes, package dependencies or changes users cannot notice), and the user merges every other one. Until it is merged or closed, keep reading messages.
+Give the PR link when the PR is ready. Who merges it is in the worker prompt, under "Who merges": you never merge. The orchestrator merges a PR you mark ready-to-merge (only bug fixes, better error or log messages, package dependencies or changes users cannot notice), and the user merges every other one. Until it is merged or closed, keep reading messages.
