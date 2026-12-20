@@ -42,12 +42,10 @@ The user merges every other PR: one that adds a feature, changes the public API 
 
 The user merges: do not add the ready-to-merge label or the comment below. Say in your final message what a user will notice.
 
-The orchestrator merges: once the PR is ready, mark it for the commit you judged. Run:
+The orchestrator merges: once the PR is ready, mark it for the commit you judged. It needs both the comment and the label, so add them with one command. Run:
 
-1. gh label create ready-to-merge --repo {{repo}} --color 0E8A16 --force
-2. gh pr edit PR --repo {{repo}} --add-label ready-to-merge
-3. gh pr view PR --repo {{repo}} --json headRefOid
-4. gh pr comment PR --repo {{repo}} --body '<!-- orc:ready-to-merge SHA -->', with SHA replaced by the full headRefOid
+1. gh pr view PR --repo {{repo}} --json headRefOid
+2. gh label create ready-to-merge --repo {{repo}} --color 0E8A16 --force && gh pr comment PR --repo {{repo}} --body '<!-- orc:ready-to-merge SHA -->' && gh pr edit PR --repo {{repo}} --add-label ready-to-merge, with SHA replaced by the full headRefOid. Never add the label any other way.
 
 The orchestrator then merges it when GitHub shows it can, and only that commit. After another push, judge the diff again: comment again with the new commit once it is ready, or, if the user has to merge now, remove the label with gh pr edit PR --repo {{repo}} --remove-label ready-to-merge.
 
