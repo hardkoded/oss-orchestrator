@@ -10,6 +10,8 @@ public static class AutoMerge
 {
     public const string Label = "ready-to-merge";
 
+    public const string CopilotLogin = "copilot-pull-request-reviewer";
+
     private static readonly System.Text.RegularExpressions.Regex Marker = new(@"<!-- orc:ready-to-merge ([0-9a-f]{40}) -->");
 
     /// <summary>Everything <see cref="Refusal"/> reads, in one call.</summary>
@@ -23,7 +25,7 @@ public static class AutoMerge
               author { login }
               labels(first: 100) { nodes { name } }
               comments(last: 100) { nodes { body createdAt author { login __typename } } }
-              reviews(last: 100) { nodes { submittedAt author { login __typename } } }
+              reviews(last: 100) { nodes { submittedAt commit { oid } author { login __typename } } }
               reviewThreads(first: 100) { totalCount nodes { isResolved } }
               commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) {
                 totalCount nodes { ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }
@@ -33,7 +35,7 @@ public static class AutoMerge
         """;
 
     /// <summary>Why the PR of a <see cref="Query"/> answer is not merged, or null and the commit to merge.</summary>
-    public static (string? Reason, string Head) Refusal(JsonElement answer)
+    public static (string? Reason, string Head) Refusal(JsonElement answer, bool requireCopilotReview = false)
     {
         var data = answer.GetProperty("data");
         var viewer = data.GetProperty("viewer").GetProperty("login").GetString();
@@ -66,6 +68,12 @@ public static class AutoMerge
                 && Text(x.Item.GetProperty("author"), "__typename") != "Bot"
                 && x.Item.GetProperty(x.Stamp).TryGetDateTimeOffset(out var at) && at > marked.At);
         if (spoke) return No("a person wrote on it after it was marked ready");
+
+        // Copilot reviews a minute or two after a push; until it has, its threads do not exist yet. A setting
+        // on the dashboard, on by default; turn it off where Copilot does not review every push, or no PR gets past this.
+        if (requireCopilotReview && !Nodes(pr, "reviews").Any(r => Login(r) == CopilotLogin
+                && r.TryGetProperty("commit", out var c) && c.ValueKind == JsonValueKind.Object && Text(c, "oid") == head))
+            return No("Copilot has not reviewed this commit");
 
         var threads = pr.GetProperty("reviewThreads");
         if (threads.GetProperty("totalCount").GetInt32() > 100 || Nodes(pr, "reviewThreads").Any(t => !t.GetProperty("isResolved").GetBoolean()))

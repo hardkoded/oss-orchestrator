@@ -25,6 +25,9 @@ public static class Applier
             case "conflict_messages":
                 config.ConflictMessages = cmd.Value is { ValueKind: JsonValueKind.True };
                 return $"conflict messages {(config.ConflictMessages ? "on" : "off")}";
+            case "copilot_review":
+                config.CopilotReview = cmd.Value is { ValueKind: JsonValueKind.True };
+                return $"copilot review {(config.CopilotReview ? "required" : "not required")}";
             case "sessions":
                 if (cmd.Value is { ValueKind: JsonValueKind.Number } s && s.TryGetInt32(out var max) && max is >= 1 and <= Planner.GlobalCap)
                 {

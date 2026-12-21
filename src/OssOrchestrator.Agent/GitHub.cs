@@ -151,7 +151,7 @@ public sealed class GitHub
     /// Squash-merges the open PRs that <see cref="AutoMerge"/> allows. Each is pinned to the commit that was checked, so
     /// a push in between makes GitHub refuse. A PR that fails is logged and left open.
     /// </summary>
-    public async Task MergeReadyPrsAsync(string folder, string repo, bool dryRun, TextWriter log, CancellationToken ct)
+    public async Task MergeReadyPrsAsync(string folder, string repo, bool dryRun, bool requireCopilotReview, TextWriter log, CancellationToken ct)
     {
         using var list = JsonDocument.Parse(await RunAsync(folder, ct, "pr", "list", "--state", "open", "--label", AutoMerge.Label,
             "--limit", "50", "--json", "number"));
@@ -161,7 +161,7 @@ public sealed class GitHub
             {
                 using var answer = JsonDocument.Parse(await RunAsync(folder, ct, "api", "graphql", "-f", $"query={AutoMerge.Query}",
                     "-F", "owner={owner}", "-F", "name={repo}", "-F", $"number={number}"));
-                var (reason, head) = AutoMerge.Refusal(answer.RootElement);
+                var (reason, head) = AutoMerge.Refusal(answer.RootElement, requireCopilotReview);
                 if (reason is not null)
                     await log.WriteLineAsync($"{DateTime.Now:T} not merging {repo} PR #{number}: {reason}");
                 else if (dryRun)

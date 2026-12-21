@@ -42,4 +42,16 @@ public class ApplierTests
 
         Assert.Equal(on, config.ConflictMessages);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Copilot_review_follows_the_command_value(bool on)
+    {
+        var config = new ConfigDoc { CopilotReview = !on };
+
+        Applier.Apply(config, new CommandDoc { Type = "copilot_review", Value = JsonSerializer.SerializeToElement(on) });
+
+        Assert.Equal(on, config.CopilotReview);
+    }
 }

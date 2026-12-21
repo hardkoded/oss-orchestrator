@@ -12,7 +12,7 @@ After opening the PR:
 
 1. Publish the PR artifact (see "PR artifact" below).
 2. Run gh pr checks PR --repo {{repo}} --watch to wait for CI, and fix any failure.
-3. Handle reviews: resolve conflicts, answer and resolve every review comment (CodeRabbit included; if you disagree, reply with the reason). After a push that answers a CodeRabbit finding, comment @coderabbitai review.
+3. Handle reviews: resolve conflicts, answer and resolve every review comment (CodeRabbit and Copilot included; if you disagree, reply with the reason). After a push that answers a CodeRabbit finding, comment @coderabbitai review.
 4. Call the get_messages tool of the orc MCP server (repo {{repo}}, issue {{issue}}) and act on what it returns, after checking that it is still true. The orchestrator cannot reach you any other way.
 5. Repeat 2-4 until the PR is ready, publishing the artifact again after every push that changes what the PR does, looking again every few minutes (for example with /loop).
 
@@ -21,7 +21,7 @@ Never end your turn while the PR is not ready unless a check-in is scheduled, or
 The PR is ready only when all of these hold, checked by command output rather than judgment:
 - gh pr view PR --repo {{repo}} --json mergeable,statusCheckRollup shows MERGEABLE and every check SUCCESS
 - gh api graphql reports 0 unresolved review threads
-- the last CodeRabbit review came after your last push
+- the last CodeRabbit review came after your last push, and if Copilot reviews this repo, its last review is on your last commit (it can take a few minutes; do not push again just to trigger it)
 
 Once the PR is ready, follow "Who merges" below.
 

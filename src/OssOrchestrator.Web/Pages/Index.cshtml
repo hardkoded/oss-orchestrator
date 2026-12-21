@@ -271,6 +271,15 @@
                         <span>@(conflictWaits ? "Waiting for the agent" : "Send messages")</span><i></i>
                     </button>
                 </div>
+                var copilotWaits = Model.IsPending(null, null, "copilot_review");
+                <div class="repo">
+                    <b>Copilot review</b>
+                    <span class="sub">Auto-merge waits for Copilot to review the latest commit</span>
+                    <button class="switch" role="switch" aria-checked="@(config.CopilotReview ? "true" : "false")" aria-label="Wait for Copilot review before auto-merging"
+                            form="act" name="cmd" value="copilot_review|||@(config.CopilotReview ? "false" : "true")" disabled="@copilotWaits">
+                        <span>@(copilotWaits ? "Waiting for the agent" : "Wait for review")</span><i></i>
+                    </button>
+                </div>
             }
             @if (state?.McpUrl is { } mcp)
             {

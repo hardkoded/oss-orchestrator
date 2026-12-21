@@ -28,6 +28,8 @@ public sealed class ConfigDoc
     public int MaxSessions { get; set; } = 20;
     /// <summary>Tell a worker when its PR has merge conflicts. Off when something else, such as GitHub Copilot, resolves them.</summary>
     public bool ConflictMessages { get; set; } = true;
+    /// <summary>Auto-merge waits for Copilot to review the head commit. Off where Copilot does not review every push.</summary>
+    public bool CopilotReview { get; set; } = true;
     public List<RepoDoc> Repos { get; set; } = [];
 }
 

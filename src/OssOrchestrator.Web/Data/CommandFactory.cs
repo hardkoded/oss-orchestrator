@@ -4,14 +4,14 @@ namespace OssOrchestrator.Web.Data;
 public static class CommandFactory
 {
     private static readonly string[] Allowed =
-        ["pause", "resume", "pause_all", "resume_all", "auto", "ignore", "restore", "unblock", "block_session", "prioritize", "unprioritize", "refresh", "limit", "sessions", "conflict_messages", "release", "message", "to_cloud", "to_local", "help_approve", "help_decline"];
+        ["pause", "resume", "pause_all", "resume_all", "auto", "ignore", "restore", "unblock", "block_session", "prioritize", "unprioritize", "refresh", "limit", "sessions", "conflict_messages", "copilot_review", "release", "message", "to_cloud", "to_local", "help_approve", "help_decline"];
 
     public static (CommandDoc? Command, string? Error) Build(string type, string? repo, int? issue, string? value, string? by)
     {
         if (!Allowed.Contains(type)) return (null, "That command is not allowed.");
 
         object? parsed = null;
-        if (type is "auto" or "conflict_messages") parsed = value == "true";
+        if (type is "auto" or "conflict_messages" or "copilot_review") parsed = value == "true";
         if (type == "message")
         {
             if (string.IsNullOrWhiteSpace(value) || value.Trim().Length > 4000) return (null, "A message of 1 to 4000 letters is needed.");

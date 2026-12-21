@@ -57,6 +57,19 @@ public class AutoMergeTests
             Reason(pr => pr["commits"]!["nodes"]![0]!["commit"]!["statusCheckRollup"]!["contexts"]!["nodes"]![0] = JsonNode.Parse(check)));
 
     [Fact]
+    public void Copilot_must_have_reviewed_the_head_when_required()
+    {
+        var answer = Ready();
+        var pr = answer["data"]!["repository"]!["pullRequest"]!;
+        Assert.Null(AutoMerge.Refusal(JsonSerializer.SerializeToElement(answer)).Reason);
+        Assert.Equal("Copilot has not reviewed this commit", AutoMerge.Refusal(JsonSerializer.SerializeToElement(answer), true).Reason);
+        pr["reviews"]!["nodes"]!.AsArray().Add(JsonNode.Parse("""{"submittedAt":"2026-01-03T00:00:00Z","commit":{"oid":"HEAD"},"author":{"login":"copilot-pull-request-reviewer","__typename":"Bot"}}""".Replace("HEAD", Head)));
+        Assert.Null(AutoMerge.Refusal(JsonSerializer.SerializeToElement(answer), true).Reason);
+        pr["reviews"]!["nodes"]![1]!["commit"]!["oid"] = "ffffffffffffffffffffffffffffffffffffffff";
+        Assert.NotNull(AutoMerge.Refusal(JsonSerializer.SerializeToElement(answer), true).Reason);
+    }
+
+    [Fact]
     public void A_marker_from_someone_else_does_not_count() =>
         Assert.Equal("no comment says which commit is ready",
             Reason(pr => pr["comments"]!["nodes"]![0]!["author"]!["login"] = "stranger"));
