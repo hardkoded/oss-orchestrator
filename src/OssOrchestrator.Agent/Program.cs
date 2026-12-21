@@ -945,6 +945,14 @@ async Task CheckStuckAsync(ConfigDoc config, List<SessionInfo> shown, IReadOnlyD
     }
 }
 
+// The open PR of an issue, for the note a session gets when it takes the issue over. A failed read gives none:
+// the note then tells the session to look for the PR itself.
+async Task<PrInfo?> OpenPrAsync(RepoDoc repo, int issue)
+{
+    try { return (await github.OpenPrsAsync(repo.Folder, CancellationToken.None)).FirstOrDefault(p => p.Issue == issue); }
+    catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read the open PRs of {repo.Repo} for the handover of #{issue}: {e.Message}"); return null; }
+}
+
 // Restarts a managed local session in the cloud. The cloud session starts first, so a failure leaves the local agent
 // running. The worktree stays on disk: only pushed work moves.
 async Task<string> ToCloudAsync(ConfigDoc config, string? repoName, int? issue)
@@ -956,7 +964,7 @@ async Task<string> ToCloudAsync(ConfigDoc config, string? repoName, int? issue)
         return $"could not move {repo.Repo} #{n} to the cloud: it has no local agent that the orchestrator runs";
     if (dryRun) return $"dry run: would move {repo.Repo} #{n} to the cloud";
     CloudDoc cloud;
-    try { cloud = await CloudSessions.LaunchRoutineAsync(repo.Repo, n, CancellationToken.None, CloudSessions.HandoverNote(n)); }
+    try { cloud = await CloudSessions.LaunchRoutineAsync(repo.Repo, n, CancellationToken.None, CloudSessions.HandoverNote(n, await OpenPrAsync(repo, n))); }
     catch (Exception e) { return $"could not move {repo.Repo} #{n} to the cloud: {e.Message}"; }
     var key = LocalDoc.Key(repo.Repo, n);
     // The cloud session is saved before the local one is stopped, so a failure never leaves both working.
@@ -1014,7 +1022,7 @@ async Task<string> ToLocalAsync(ConfigDoc config, string? repoName, int? issue)
     catch (Exception e) { return $"could not move {repo.Repo} #{n} to local: {e.Message}"; }
     CloudDoc? session;
     string error;
-    try { (session, error) = await managed.TakeOverAsync(profile, repo, n, CancellationToken.None); }
+    try { (session, error) = await managed.TakeOverAsync(profile, repo, n, CancellationToken.None, await OpenPrAsync(repo, n)); }
     catch (Exception e) { (session, error) = (null, e.Message); }
     if (session is null)
         return $"could not move {repo.Repo} #{n} to local: {error}. Its cloud session was told to stop; it is still tracked, so you can try again";

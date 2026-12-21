@@ -146,6 +146,19 @@ public class ManagedAgentsTests
     }
 
     [Fact]
+    public void A_handover_names_the_open_pr_when_there_is_one()
+    {
+        var pr = new PrInfo(34, "https://github.com/o/a/pull/34", 12, false, "MERGEABLE", "success");
+
+        var note = CloudSessions.HandoverNote(12, pr);
+
+        Assert.Contains("#34", note);
+        Assert.Contains("https://github.com/o/a/pull/34", note);
+        Assert.Contains("Do not open a second PR", note);
+        Assert.DoesNotContain("Look for an open PR", note);
+    }
+
+    [Fact]
     public void Legacy_call_id_transcript_lines_are_stripped()
     {
         var transcript = "hello\n· call_01a25bfb99c8745ead97c2b7c5958207 completed\n· execute - shell: echo hi\n· call_0123abcdef failed\nworld";

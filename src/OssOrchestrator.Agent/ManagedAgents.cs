@@ -247,7 +247,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     /// Starts an fx session of the profile on an issue another session worked on. It reuses the issue's worktree when
     /// one is left. Returns the session record, or the reason it did not start, in which case nothing is kept.
     /// </summary>
-    public async Task<(CloudDoc? Session, string Error)> TakeOverAsync(AgentProfileDoc profile, RepoDoc settings, int issue, CancellationToken ct)
+    public async Task<(CloudDoc? Session, string Error)> TakeOverAsync(AgentProfileDoc profile, RepoDoc settings, int issue, CancellationToken ct, PrInfo? pr = null)
     {
         await orc.Claims.WaitAsync(ct);
         try
@@ -268,7 +268,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 await orc.Store.SaveLocalAsync(local);
             }
             finally { orc.Local.Release(); }
-            var (ok, error) = await StartSessionAsync(profile, settings, target, issue, path, remotePort, handover: true, ct);
+            var (ok, error) = await StartSessionAsync(profile, settings, target, issue, path, remotePort, handover: true, ct, pr);
             if (!ok)
             {
                 await orc.ForgetAsync(key);
@@ -300,7 +300,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     /// the fx process is stopped and a worktree made here is removed. A reused one is never removed: it can hold
     /// unpushed work.
     /// </summary>
-    private async Task<(bool Ok, string Error)> StartSessionAsync(AgentProfileDoc profile, RepoDoc settings, HostTarget target, int n, string path, int? remotePort, bool handover, CancellationToken ct)
+    private async Task<(bool Ok, string Error)> StartSessionAsync(AgentProfileDoc profile, RepoDoc settings, HostTarget target, int n, string path, int? remotePort, bool handover, CancellationToken ct, PrInfo? pr = null)
     {
         var key = LocalDoc.Key(settings.Repo, n);
         AcpClient? client = null;
@@ -321,7 +321,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             lock (_gate) { _live[key] = client; _applied[key] = Clone(profile); }
             await SaveAcpSessionIdAsync(key, sessionId);
             var prompt = LocalWork.Prompt(settings, n, path, target.IsRemote ? target.RepoFolder : settings.Folder);
-            client.Send(handover ? $"{prompt}\n\n{CloudSessions.HandoverNote(n)}" : prompt);
+            client.Send(handover ? $"{prompt}\n\n{CloudSessions.HandoverNote(n, pr)}" : prompt);
             ResetActivity(key);
             orc.Changed();
             await log.WriteLineAsync($"{DateTime.Now:T} started managed local agent {profile.Name} on {settings.Repo}#{n} in {target.Describe(path)} (acp session {sessionId})");

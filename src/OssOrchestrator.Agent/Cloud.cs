@@ -81,11 +81,19 @@ public static class CloudSessions
         return new CloudDoc { Id = id, Url = url, CreatedAt = DateTimeOffset.UtcNow };
     }
 
-    /// <summary>What a session is told when it takes over an issue that another session worked on.</summary>
-    public static string HandoverNote(int issue) =>
-        $"Another session worked on issue #{issue} before you. Look for an open PR for it and for a fix/{issue} or fix/{issue}-* branch on origin. "
-        + "If there is one, continue on that branch and do not open a second PR. "
-        + "If your worktree already has changes or commits, they are unfinished work of an earlier session: look at them before you discard anything.";
+    /// <summary>
+    /// What a session is told when it takes over an issue that another session worked on. When the earlier session
+    /// already opened a PR, the note names it, so the new session continues it and does not look for one.
+    /// </summary>
+    public static string HandoverNote(int issue, PrInfo? pr = null)
+    {
+        var existing = pr is null
+            ? $"Look for an open PR for it and for a fix/{issue} or fix/{issue}-* branch on origin. If there is one, continue on that branch and do not open a second PR. "
+            : $"It already has an open PR: #{pr.Number} ({pr.Url}). Check out its branch and continue on it. Do not open a second PR. "
+              + "Read its review comments and checks before you change anything. If you push new commits, the merge marker must name the new head commit.";
+        return $"Another session worked on issue #{issue} before you. {existing} "
+            + "If your worktree already has changes or commits, they are unfinished work of an earlier session: look at them before you discard anything.";
+    }
 
     /// <summary>The message that tells a cloud worker to stop, when its issue is released from the dashboard.</summary>
     public static string StopMessage(string repo, int issue) =>
