@@ -45,13 +45,15 @@ await log.WriteLineAsync($"orc agent started (dryRun={dryRun}, safety-net pass e
 
 // Say why the agent ends, so a silent exit in the middle of a pass can be traced. The handlers only log: the signal
 // still ends the process as it did before (Cancel stays false), and the sender's identity is not available to a process.
+// Kept for the life of the process: a registration unregisters its handler when it is collected.
+var signalRegistrations = new List<PosixSignalRegistration>();
 foreach (var signal in new[] { PosixSignal.SIGINT, PosixSignal.SIGTERM, PosixSignal.SIGHUP, PosixSignal.SIGQUIT })
 {
-    PosixSignalRegistration.Create(signal, context =>
+    signalRegistrations.Add(PosixSignalRegistration.Create(signal, context =>
     {
         Console.Out.WriteLine($"{DateTime.Now:T} shutting down: received {context.Signal}");
         Console.Out.Flush();
-    });
+    }));
 }
 AppDomain.CurrentDomain.UnhandledException += (_, e) =>
 {
@@ -799,6 +801,15 @@ async Task LaunchManagedAsync(ConfigDoc config)
         }
         if (!string.IsNullOrWhiteSpace(profile.HerdrSpace))
         {
+            // A profile that ran fx sessions before it got a Herdr space: they end here, their worktrees stay.
+            foreach (var old in byProfile.GetValueOrDefault(profile.Id) ?? [])
+            {
+                if (dryRun) break;
+                await managed.StopAsync(old.Key);
+                managed.Discard(old.Key);
+                await orc.ForgetAsync(old.Key);
+                await log.WriteLineAsync($"{DateTime.Now:T} forgot {old.Key}: local agent {profile.Name} now opens Herdr tabs (worktree kept{(old.Doc.Worktree is null ? "" : $" at {old.Doc.Worktree}")})");
+            }
             await FillHerdrTabsAsync(profile, repo);
             continue;
         }

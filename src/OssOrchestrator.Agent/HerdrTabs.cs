@@ -22,9 +22,10 @@ public static class HerdrTabs
         if (!string.IsNullOrWhiteSpace(profile.Effort)) argv.AddRange(["--effort", profile.Effort.Trim()]);
         switch (profile.PermissionMode)
         {
-            case "ask": break;
             case "auto": argv.AddRange(["--permission-mode", "auto"]); break;
-            default: argv.Add("--dangerously-skip-permissions"); break;
+            case null or "" or "full-access": argv.Add("--dangerously-skip-permissions"); break;
+            // "ask", and any value this does not know: never skip the prompts by accident.
+            default: break;
         }
         return [.. argv];
     }

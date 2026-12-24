@@ -21,6 +21,7 @@ public class HerdrTabsTests
     {
         Assert.Equal(["claude"], HerdrTabs.ClaudeArgv(Profile("ask")));
         Assert.Equal(["claude", "--permission-mode", "auto"], HerdrTabs.ClaudeArgv(Profile("auto")));
+        Assert.Equal(["claude"], HerdrTabs.ClaudeArgv(Profile("plan")));
     }
 
     [Fact]

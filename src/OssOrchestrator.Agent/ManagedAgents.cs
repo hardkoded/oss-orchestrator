@@ -241,7 +241,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             var path = GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, issue);
             var (added, addError) = await GitWorktree.AddAsync(target, profile.Pwd, settings.Repo, issue, ct);
             var tab = "";
-            var error = addError.Length == 0 ? "" : $"could not create the worktree: {addError}";
+            var error = added ? "" : $"could not create the worktree: {(addError.Length == 0 ? "git gave no reason" : addError)}";
             if (added)
             {
                 var (opened, tabOrError) = await HerdrTabs.OpenAsync(profile, settings.Repo, issue, path, LocalWork.Prompt(settings, issue, path), ct);
@@ -253,13 +253,21 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 await log.WriteLineAsync($"{DateTime.Now:T} could not open a Herdr tab for local agent {profile.Name} on {settings.Repo}#{issue}: {error}");
                 return false;
             }
-            await orc.Local.WaitAsync(ct);
+            // The tab runs now: failing to note its id must not undo the launch, or the next pass opens a second one.
             try
             {
-                var local = await orc.Store.LoadLocalAsync();
-                if (local.Sessions.TryGetValue(key, out var saved)) { saved.HerdrTab = tab.Length == 0 ? null : tab; await orc.Store.SaveLocalAsync(local); }
+                await orc.Local.WaitAsync(ct);
+                try
+                {
+                    var local = await orc.Store.LoadLocalAsync();
+                    if (local.Sessions.TryGetValue(key, out var saved)) { saved.HerdrTab = tab.Length == 0 ? null : tab; await orc.Store.SaveLocalAsync(local); }
+                }
+                finally { orc.Local.Release(); }
             }
-            finally { orc.Local.Release(); }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                await log.WriteLineAsync($"{DateTime.Now:T} opened a Herdr tab for {key} but could not save its id: {e.Message}");
+            }
             orc.Changed();
             await log.WriteLineAsync($"{DateTime.Now:T} opened a Herdr tab in {profile.HerdrSpace} for local agent {profile.Name} on {settings.Repo}#{issue} in {path}");
             return true;
