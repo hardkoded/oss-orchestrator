@@ -4,8 +4,8 @@ using System.Text.Json;
 namespace OssOrchestrator.Agent;
 
 /// <summary>
-/// Opens a local session as a Claude Code tab in a space of the Herdr app, through the app's CLI (herdr-app). The
-/// session is not managed: the Claude Code process lives in the tab, where the user can watch and steer it, and it
+/// Opens a local session as an fx tab in a space of the Herdr app, through the app's CLI (herdr-app). The
+/// session is not managed: the fx process lives in the tab, where the user can watch and steer it, and it
 /// reaches the orchestrator through the orc MCP server (claim_issue is skipped: the orchestrator claims for it).
 /// </summary>
 public static class HerdrTabs
@@ -13,22 +13,13 @@ public static class HerdrTabs
     /// <summary>Where the herdr-app executable is. ORC_HERDR_APP_PATH overrides the one on the PATH.</summary>
     private static string AppPath => Environment.GetEnvironmentVariable("ORC_HERDR_APP_PATH") ?? "herdr-app";
 
-    /// <summary>The Claude Code command line of a profile. Pure. The permission mode maps as the fx one does:
-    /// full-access skips every prompt (nobody answers them in a background tab), auto uses Claude's auto mode.</summary>
-    public static string[] ClaudeArgv(AgentProfileDoc profile)
-    {
-        var argv = new List<string> { "claude" };
-        if (!string.IsNullOrWhiteSpace(profile.Model)) argv.AddRange(["--model", profile.Model.Trim()]);
-        if (!string.IsNullOrWhiteSpace(profile.Effort)) argv.AddRange(["--effort", profile.Effort.Trim()]);
-        switch (profile.PermissionMode)
-        {
-            case "auto": argv.AddRange(["--permission-mode", "auto"]); break;
-            case null or "" or "full-access": argv.Add("--dangerously-skip-permissions"); break;
-            // "ask", and any value this does not know: never skip the prompts by accident.
-            default: break;
-        }
-        return [.. argv];
-    }
+    /// <summary>Where the fx executable is. ORC_FX_PATH overrides the fx on the PATH, as for the ACP sessions.</summary>
+    private static string FxPath => Environment.GetEnvironmentVariable("ORC_FX_PATH") ?? "fx";
+
+    /// <summary>The command line of an interactive fx session from a profile: the flags of its ACP launch, with the same
+    /// permission mapping (an unknown mode becomes full-access there, as for a managed session). Pure.</summary>
+    public static string[] FxArgv(AgentProfileDoc profile) =>
+        [FxPath, .. AcpClient.ArgsFor(profile.Model, profile.Provider, profile.Effort, profile.PermissionMode).Skip(1)];
 
     /// <summary>The arguments of <c>herdr-app do tab.new</c>. The tab is not focused: the user is not moved to it. Pure.</summary>
     public static string[] TabNewArgs(string spaceId, string name, string folder, string[] argv, string task) =>
@@ -70,7 +61,7 @@ public static class HerdrTabs
 
     /// <summary>
     /// Opens the tab and returns its id (empty when the reply names none), or the reason it did not open. The task is the
-    /// worker prompt, which the app sends to Claude Code once it is ready.
+    /// worker prompt, which the app sends to fx once it is ready.
     /// </summary>
     public static async Task<(bool Ok, string TabOrError)> OpenAsync(AgentProfileDoc profile, string repo, int issue, string worktree, string task, CancellationToken ct)
     {
@@ -80,7 +71,7 @@ public static class HerdrTabs
             if (lsCode != 0) return (false, $"herdr-app ls failed (is the Herdr app open?): {lsErr.Trim()}{lsOut.Trim()}");
             var space = FindSpace(lsOut, profile.HerdrSpace ?? "");
             if (space is null) return (false, $"the Herdr app has no space named {profile.HerdrSpace}");
-            var (code, stdout, stderr) = await RunAsync(TabNewArgs(space, TabName(repo, issue), worktree, ClaudeArgv(profile), task), ct);
+            var (code, stdout, stderr) = await RunAsync(TabNewArgs(space, TabName(repo, issue), worktree, FxArgv(profile), task), ct);
             return code == 0 ? (true, TabIdOf(stdout) ?? "") : (false, $"herdr-app tab.new failed: {stderr.Trim()}{stdout.Trim()}");
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or JsonException) { return (false, $"herdr-app did not run: {e.Message}"); }

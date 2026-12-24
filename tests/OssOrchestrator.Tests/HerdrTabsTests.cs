@@ -6,36 +6,29 @@ namespace OssOrchestrator.Tests;
 
 public class HerdrTabsTests
 {
-    private static OssOrchestrator.Agent.AgentProfileDoc Profile(string? mode = "full-access", string? model = null, string? effort = null) =>
-        new() { Id = "a", Name = "w", Pwd = "/w", Repo = "o/a", PermissionMode = mode, Model = model, Effort = effort, HerdrSpace = "OSS" };
+    private static OssOrchestrator.Agent.AgentProfileDoc Profile(string? mode = "full-access", string? model = null, string? effort = null, string? provider = null) =>
+        new() { Id = "a", Name = "w", Pwd = "/w", Repo = "o/a", PermissionMode = mode, Model = model, Effort = effort, Provider = provider, HerdrSpace = "OSS" };
 
     [Fact]
-    public void Full_access_skips_the_permission_prompts_nobody_answers()
+    public void The_tab_runs_fx_with_the_flags_of_an_acp_session_and_no_acp_subcommand()
     {
-        Assert.Equal(["claude", "--dangerously-skip-permissions"], HerdrTabs.ClaudeArgv(Profile()));
-        Assert.Equal(["claude", "--dangerously-skip-permissions"], HerdrTabs.ClaudeArgv(Profile(mode: null)));
+        Assert.Equal(["fx", "--model", "gpt", "--provider", "codex", "--effort", "high", "--permission-mode", "auto"],
+            HerdrTabs.FxArgv(Profile("auto", " gpt ", "high", "codex")));
     }
 
     [Fact]
-    public void Ask_keeps_the_prompts_and_auto_uses_the_auto_mode()
+    public void A_blank_or_unknown_mode_is_full_access_like_for_a_managed_session()
     {
-        Assert.Equal(["claude"], HerdrTabs.ClaudeArgv(Profile("ask")));
-        Assert.Equal(["claude", "--permission-mode", "auto"], HerdrTabs.ClaudeArgv(Profile("auto")));
-        Assert.Equal(["claude"], HerdrTabs.ClaudeArgv(Profile("plan")));
-    }
-
-    [Fact]
-    public void The_model_and_effort_are_passed_when_set()
-    {
-        Assert.Equal(["claude", "--model", "opus", "--effort", "high", "--permission-mode", "auto"],
-            HerdrTabs.ClaudeArgv(Profile("auto", " opus ", "high")));
+        Assert.Equal(["fx", "--permission-mode", "full-access"], HerdrTabs.FxArgv(Profile(null)));
+        Assert.Equal(["fx", "--permission-mode", "full-access"], HerdrTabs.FxArgv(Profile("plan")));
+        Assert.Equal(["fx", "--permission-mode", "ask"], HerdrTabs.FxArgv(Profile("ask")));
     }
 
     [Fact]
     public void The_tab_opens_unfocused_in_the_space_with_the_worker_prompt()
     {
-        var args = HerdrTabs.TabNewArgs("sp1", "a#7", "/w/a-7", ["claude"], "do it");
-        Assert.Equal(["do", "tab.new", "--name", "a#7", "--space", "sp1", "--folder", "/w/a-7", "--argv", "[\"claude\"]", "--task", "do it", "--focus", "false"], args);
+        var args = HerdrTabs.TabNewArgs("sp1", "a#7", "/w/a-7", ["fx"], "do it");
+        Assert.Equal(["do", "tab.new", "--name", "a#7", "--space", "sp1", "--folder", "/w/a-7", "--argv", "[\"fx\"]", "--task", "do it", "--focus", "false"], args);
     }
 
     [Fact]

@@ -206,7 +206,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
 
     /// <summary>
     /// Like <see cref="LaunchAsync"/> for a profile with a Herdr space: claims the next free issue, creates its
-    /// worktree and opens a Claude Code tab in the space with the worker prompt. The session is a plain local one
+    /// worktree and opens an fx tab in the space with the worker prompt. The session is a plain local one
     /// (not managed): the worker reports through the MCP server. A failed launch claims nothing.
     /// </summary>
     public async Task<bool> LaunchHerdrAsync(AgentProfileDoc profile, RepoDoc settings, CancellationToken ct)
