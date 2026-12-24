@@ -140,6 +140,8 @@ public sealed class AgentProfileDoc
     /// <summary>How many fx sessions this profile may run at once, each on its own issue and worktree.
     /// Profiles saved before this existed have no value (0), which the agent reads as 1.</summary>
     public int MaxLiveSessions { get; set; } = 1;
+    /// <summary>The name of a Herdr app space. When set, each session is a Claude Code tab in that space instead of an fx session. Local only.</summary>
+    public string? HerdrSpace { get; set; }
 
     /// <summary>Trims the form's values and checks them. Null when the profile can be saved.</summary>
     public static string? Validate(AgentProfileDoc profile)
@@ -152,10 +154,12 @@ public sealed class AgentProfileDoc
         profile.Effort = NullIfBlank(profile.Effort);
         profile.Host = NullIfBlank(profile.Host);
         profile.RepoFolder = NullIfBlank(profile.RepoFolder);
+        profile.HerdrSpace = NullIfBlank(profile.HerdrSpace);
         profile.PermissionMode = string.IsNullOrWhiteSpace(profile.PermissionMode) ? "full-access" : profile.PermissionMode.Trim();
         if (profile.Name.Length == 0 || profile.Name.Length > 60) return "A name of 1 to 60 letters is needed.";
         if (profile.Host is not null && (profile.Host.Length > 253 || profile.Host.Any(c => !(char.IsLetterOrDigit(c) || c is '.' or '-' or '_' or '@'))))
             return "The host must look like an SSH destination: an alias, a host name, or user@host.";
+        if (profile.HerdrSpace is not null && profile.Host is not null) return "A Herdr tab opens on the agent's machine, so it cannot be combined with a host.";
         if (profile.Host is not null)
         {
             // v1 hosts are POSIX (macOS, Linux, or WSL behind an ssh alias): folders are absolute POSIX paths there.

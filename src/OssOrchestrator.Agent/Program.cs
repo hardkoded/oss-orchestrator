@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using OssOrchestrator.Agent;
 
 // Source of truth: the Cosmos database (orc/config, orc/commands, orc/state). Each pass reads config and
@@ -41,6 +42,27 @@ var profileVersions = new HashSet<string>();
 var forcedMoves = new Dictionary<string, int>();
 
 await log.WriteLineAsync($"orc agent started (dryRun={dryRun}, safety-net pass every {intervalSec}s, wakes on GitHub events, database = source of truth)");
+
+// Say why the agent ends, so a silent exit in the middle of a pass can be traced. The handlers only log: the signal
+// still ends the process as it did before (Cancel stays false), and the sender's identity is not available to a process.
+foreach (var signal in new[] { PosixSignal.SIGINT, PosixSignal.SIGTERM, PosixSignal.SIGHUP, PosixSignal.SIGQUIT })
+{
+    PosixSignalRegistration.Create(signal, context =>
+    {
+        Console.Out.WriteLine($"{DateTime.Now:T} shutting down: received {context.Signal}");
+        Console.Out.Flush();
+    });
+}
+AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+{
+    Console.Out.WriteLine($"{DateTime.Now:T} shutting down: unhandled exception: {e.ExceptionObject}");
+    Console.Out.Flush();
+};
+AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+{
+    Console.Out.WriteLine($"{DateTime.Now:T} process exit (code {Environment.ExitCode})");
+    Console.Out.Flush();
+};
 
 var mcpUrl = Environment.GetEnvironmentVariable("ORC_MCP_URL") ?? McpServer.DefaultUrl;
 // Not critical: without the server the cloud sessions still work.
@@ -775,6 +797,11 @@ async Task LaunchManagedAsync(ConfigDoc config)
             await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: unknown repo {profile.Repo}");
             continue;
         }
+        if (!string.IsNullOrWhiteSpace(profile.HerdrSpace))
+        {
+            await FillHerdrTabsAsync(profile, repo);
+            continue;
+        }
         var existing = byProfile.GetValueOrDefault(profile.Id) ?? [];
         foreach (var session in existing)
         {
@@ -820,6 +847,37 @@ async Task LaunchManagedAsync(ConfigDoc config)
     }
 }
 
+// A Herdr-tab profile has no process to keep: its sessions are plain local ones that end like a hand-started one.
+// All that is left is to open tabs for the free slots, one launch at a time, stopping at the first failure.
+async Task FillHerdrTabsAsync(AgentProfileDoc profile, RepoDoc repo)
+{
+    if (!profile.Enabled || repo.Paused) return;
+    // The dashboard refuses the combination; a document written another way must not open a local tab on a remote worktree.
+    if (!string.IsNullOrWhiteSpace(profile.Host))
+    {
+        await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: a Herdr space cannot be combined with a host; not opening tabs");
+        return;
+    }
+    int open;
+    await orc.Local.WaitAsync();
+    try { open = ManagedAgents.HerdrCount(profile, (await db.LoadLocalAsync()).Sessions.Values); }
+    finally { orc.Local.Release(); }
+    var slots = Math.Max(profile.LiveLimit - open, 0);
+    if (slots == 0) return;
+    if (dryRun)
+    {
+        await log.WriteLineAsync($"{DateTime.Now:T} [dry-run] local agent {profile.Name} would open {(slots == 1 ? "a Herdr tab" : $"{slots} Herdr tabs")} in {profile.HerdrSpace} for {profile.Repo}");
+        return;
+    }
+    for (var slot = 0; slot < slots; slot++)
+    {
+        bool started;
+        try { started = await managed.LaunchHerdrAsync(profile, repo, CancellationToken.None); }
+        catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not open a Herdr tab for local agent {profile.Name}: {e.Message}"); orc.Changed(); return; }
+        if (!started) return;
+    }
+}
+
 // True while a worker with a merged PR cleans up: its session is kept until it goes idle or takes too long.
 async Task<bool> CleaningUpAsync(RepoDoc repo, int issue, CloudDoc doc, bool merged)
 {
@@ -848,9 +906,9 @@ async Task<bool> CleaningUpAsync(RepoDoc repo, int issue, CloudDoc doc, bool mer
 async Task EndLocalSessionAsync(RepoDoc repo, int issue, CloudDoc doc, bool prFinished)
 {
     var key = LocalDoc.Key(repo.Repo, issue);
-    if (doc.Managed)
+    if (doc.Managed || doc.Herdr)
     {
-        await managed.StopAsync(key);
+        if (doc.Managed) await managed.StopAsync(key);
         if (!string.IsNullOrEmpty(doc.Worktree))
         {
             // The session's snapshot says which machine the worktree is on, so cleanup works after profile edits.

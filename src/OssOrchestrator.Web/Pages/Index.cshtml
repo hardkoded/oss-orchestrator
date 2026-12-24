@@ -101,6 +101,7 @@
             </select>
         </label>
         <label>Live sessions at once <input type="number" name="maxlive" min="1" max="10" required value="@(p?.MaxLiveSessions is > 0 ? p.MaxLiveSessions : 1)" /></label>
+        <label>Herdr space <input name="herdrspace" value="@p?.HerdrSpace" placeholder="optional: open each session as a tab in this Herdr space" /></label>
         <label class="check"><input type="checkbox" name="enabled" value="true" checked="@(p?.Enabled ?? true)" /> Enabled — claim work on its own</label>
         @if (p is not null) { <input type="hidden" name="id" value="@p.Id" /> }
     }

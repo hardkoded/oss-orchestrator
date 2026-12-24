@@ -16,6 +16,11 @@ public sealed class CloudDoc
     public List<string> Messages { get; set; } = [];
     /// <summary>True for a local session the orchestrator itself started over ACP (see ManagedAgents). It can be sent to.</summary>
     public bool Managed { get; set; }
+    /// <summary>True for a local session the orchestrator opened as a Claude Code tab in the Herdr app (see HerdrTabs).
+    /// It reaches the orchestrator through the MCP server like a hand-started one, so it is not Managed.</summary>
+    public bool Herdr { get; set; }
+    /// <summary>The Herdr tab of a Herdr session.</summary>
+    public string? HerdrTab { get; set; }
     /// <summary>The id of the local agent profile that owns this session (see AgentProfileDoc).</summary>
     public string? ProfileId { get; set; }
     /// <summary>The worktree the session works in, as its machine knows it. The orchestrator creates it before the session and removes it when the session ends.</summary>

@@ -218,6 +218,9 @@ public sealed class AgentProfileDoc
     /// <summary>How many fx sessions this profile may run at once, each on its own issue and worktree.
     /// Profiles saved before this existed have no value (0), which <see cref="LiveLimit"/> reads as 1.</summary>
     public int MaxLiveSessions { get; set; } = 1;
+    /// <summary>The name of a Herdr app space. When set, each session is a Claude Code tab in that space (see HerdrTabs)
+    /// instead of an fx ACP session. Local only: not with Host.</summary>
+    public string? HerdrSpace { get; set; }
 
     /// <summary>The live-session limit to enforce: the profile's count clamped to 1–10, so 1 for older profiles.</summary>
     public int LiveLimit => Math.Clamp(MaxLiveSessions, 1, 10);

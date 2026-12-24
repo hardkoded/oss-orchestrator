@@ -200,6 +200,73 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         finally { orc.Claims.Release(); }
     }
 
+    /// <summary>The sessions a Herdr-tab profile runs now.</summary>
+    public static int HerdrCount(AgentProfileDoc profile, IEnumerable<CloudDoc> sessions) =>
+        sessions.Count(s => s.Herdr && s.ProfileId == profile.Id);
+
+    /// <summary>
+    /// Like <see cref="LaunchAsync"/> for a profile with a Herdr space: claims the next free issue, creates its
+    /// worktree and opens a Claude Code tab in the space with the worker prompt. The session is a plain local one
+    /// (not managed): the worker reports through the MCP server. A failed launch claims nothing.
+    /// </summary>
+    public async Task<bool> LaunchHerdrAsync(AgentProfileDoc profile, RepoDoc settings, CancellationToken ct)
+    {
+        await orc.Claims.WaitAsync(ct);
+        try
+        {
+            await orc.Local.WaitAsync(ct);
+            try
+            {
+                var local = await orc.Store.LoadLocalAsync();
+                if (HerdrCount(profile, local.Sessions.Values) >= profile.LiveLimit) return false;
+            }
+            finally { orc.Local.Release(); }
+
+            var target = HostTarget.FromProfile(profile, settings.Folder);
+            var claimed = await orc.ClaimAsync(settings, null, n => new CloudDoc
+            {
+                Id = $"herdr-{Guid.NewGuid():N}",
+                Local = true,
+                Herdr = true,
+                ProfileId = profile.Id,
+                Worktree = GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, n),
+                CreatedAt = DateTimeOffset.UtcNow,
+            }, ct);
+            if (claimed is not int issue)
+            {
+                await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: no free issue in {settings.Repo}");
+                return false;
+            }
+            var key = LocalDoc.Key(settings.Repo, issue);
+            var path = GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, issue);
+            var (added, addError) = await GitWorktree.AddAsync(target, profile.Pwd, settings.Repo, issue, ct);
+            var tab = "";
+            var error = addError.Length == 0 ? "" : $"could not create the worktree: {addError}";
+            if (added)
+            {
+                var (opened, tabOrError) = await HerdrTabs.OpenAsync(profile, settings.Repo, issue, path, LocalWork.Prompt(settings, issue, path), ct);
+                if (opened) tab = tabOrError; else { error = tabOrError; await GitWorktree.RemoveAsync(target, path, issue, false, CancellationToken.None); }
+            }
+            if (error.Length > 0)
+            {
+                await RollbackAsync(settings, issue, key);
+                await log.WriteLineAsync($"{DateTime.Now:T} could not open a Herdr tab for local agent {profile.Name} on {settings.Repo}#{issue}: {error}");
+                return false;
+            }
+            await orc.Local.WaitAsync(ct);
+            try
+            {
+                var local = await orc.Store.LoadLocalAsync();
+                if (local.Sessions.TryGetValue(key, out var saved)) { saved.HerdrTab = tab.Length == 0 ? null : tab; await orc.Store.SaveLocalAsync(local); }
+            }
+            finally { orc.Local.Release(); }
+            orc.Changed();
+            await log.WriteLineAsync($"{DateTime.Now:T} opened a Herdr tab in {profile.HerdrSpace} for local agent {profile.Name} on {settings.Repo}#{issue} in {path}");
+            return true;
+        }
+        finally { orc.Claims.Release(); }
+    }
+
     public static bool HasFreeSlot(AgentProfileDoc profile, IEnumerable<CloudDoc> sessions) =>
         sessions.Count(s => s.Managed && s.ProfileId == profile.Id) < profile.LiveLimit;
 
