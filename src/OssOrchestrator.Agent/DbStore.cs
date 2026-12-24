@@ -180,6 +180,8 @@ public sealed class SessionStatus
     public DateTimeOffset? StartedAt { get; set; }
     /// <summary>True for a local session the orchestrator started over ACP. It can be sent to.</summary>
     public bool Managed { get; set; }
+    /// <summary>True for a local session the orchestrator opened as an fx tab in the Herdr app. Messages are typed into the tab.</summary>
+    public bool Herdr { get; set; }
     /// <summary>The local agent profile that owns a managed session.</summary>
     public string? ProfileId { get; set; }
     /// <summary>The worktree a managed session works in.</summary>

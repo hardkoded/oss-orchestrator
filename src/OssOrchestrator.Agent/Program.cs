@@ -40,6 +40,8 @@ var woke = new HashSet<string>();
 var profileVersions = new HashSet<string>();
 // Profile id -> how many of its sessions were forced to the cloud since one last finished its PR.
 var forcedMoves = new Dictionary<string, int>();
+// When a merged Herdr session's tab first could not be read, so an unreadable one is held for a limited time only.
+var herdrUnreadable = new Dictionary<string, DateTimeOffset>();
 
 await log.WriteLineAsync($"orc agent started (dryRun={dryRun}, safety-net pass every {intervalSec}s, wakes on GitHub events, database = source of truth)");
 
@@ -236,7 +238,7 @@ while (true)
                 {
                     // When the finished PRs could not be read, a cleanup already asked for says the PR was merged.
                     var merged = done is null ? doc.CleanupSentAt is not null : done.GetValueOrDefault(number)?.Status == "merged";
-                    if (doc is { Local: true, Managed: true } && !dryRun && await CleaningUpAsync(repo, number, doc, merged))
+                    if (doc is { Local: true } && (doc.Managed || doc.Herdr) && !dryRun && await CleaningUpAsync(repo, number, doc, merged))
                     {
                         // Still working, so it stays on the dashboard and in the limits, and is left alone otherwise.
                         unread.Add(Listed(repo.Repo, number, doc));
@@ -700,6 +702,7 @@ while (true)
                     LocalQueued = doc is { Local: false, LocalQueuedAt: not null },
                     LocalMoveError = doc?.LocalMoveError,
                     Managed = doc?.Managed ?? false,
+                    Herdr = doc?.Herdr ?? false,
                     ProfileId = doc?.ProfileId,
                     Worktree = doc?.Worktree,
                     Host = doc?.Host,
@@ -893,10 +896,42 @@ async Task FillHerdrTabsAsync(AgentProfileDoc profile, RepoDoc repo)
 async Task<bool> CleaningUpAsync(RepoDoc repo, int issue, CloudDoc doc, bool merged)
 {
     var key = LocalDoc.Key(repo.Repo, issue);
-    var step = MergeCleanup.Next(merged, managed.IsLive(key), managed.IsIdle(key), doc.CleanupSentAt, DateTimeOffset.UtcNow);
+    var now = DateTimeOffset.UtcNow;
+    if (!merged) return false;   // nothing to clean up: the session ends (or goes on) as it did, with no call to hc
+    bool live, idle;
+    if (doc.Herdr)
+    {
+        // Without a terminal there is nothing to message, as for a session that is gone: it ends. A terminal hc cannot
+        // read right now (hc restarting or hung) is another matter: the session is held, never ended on a guess.
+        var terminal = await HerdrTabs.TerminalOfAsync(doc, CancellationToken.None);
+        var state = terminal is null ? HerdrState.Gone : await HerdrTabs.StateAsync(terminal, CancellationToken.None);
+        // A live tab with no agent status yet (fx starting or between statuses) is not known to be over, as long as the worker was
+        // never asked to clean up: it is held like an unreadable one. After the message, no agent in the tab means it ended.
+        if (state == HerdrState.Unknown || (state == HerdrState.NoAgent && doc.CleanupSentAt is null))
+        {
+            // Held, but not for ever: after the limit the session ends even when hc still cannot say (hc gone, a stale id).
+            var since = herdrUnreadable.TryGetValue(key, out var first) ? first : herdrUnreadable[key] = now;
+            if (now - since < MergeCleanup.Limit)
+            {
+                await log.WriteLineAsync($"{DateTime.Now:T} could not read the Herdr tab of {key}; keeping its session until it can be read");
+                return true;
+            }
+            herdrUnreadable.Remove(key);
+            state = HerdrState.Gone;
+        }
+        else herdrUnreadable.Remove(key);
+        live = state is HerdrState.Idle or HerdrState.Busy;
+        // Right after the message the tab can still say idle, before the worker starts its turn.
+        idle = state == HerdrState.Idle && !(doc.CleanupSentAt is { } asked && now - asked < MergeCleanup.HerdrSettle);
+    }
+    else (live, idle) = (managed.IsLive(key), managed.IsIdle(key));
+    var step = MergeCleanup.Next(merged, live, idle, doc.CleanupSentAt, now);
     if (step != CleanupStep.Send) return step == CleanupStep.Wait;
     var prompt = MergeCleanup.Prompt(key);
-    if (managed.SendAsync(key, prompt) != true) return false;
+    var sent = doc.Herdr
+        ? await HerdrTabs.TerminalOfAsync(doc, CancellationToken.None) is { } target && await HerdrTabs.SendAsync(target, prompt, CancellationToken.None)
+        : managed.SendAsync(key, prompt) == true;
+    if (!sent) return false;
     await orc.Local.WaitAsync();
     try
     {
@@ -917,6 +952,7 @@ async Task<bool> CleaningUpAsync(RepoDoc repo, int issue, CloudDoc doc, bool mer
 async Task EndLocalSessionAsync(RepoDoc repo, int issue, CloudDoc doc, bool prFinished)
 {
     var key = LocalDoc.Key(repo.Repo, issue);
+    herdrUnreadable.Remove(key);
     if (doc.Managed || doc.Herdr)
     {
         if (doc.Managed) await managed.StopAsync(key);
@@ -961,11 +997,17 @@ async Task<string> MessageAsync(ConfigDoc config, CommandDoc cmd)
             await log.WriteLineAsync($"{DateTime.Now:T} sent a message to managed {key}: {text}");
             return $"sent message to {repo.Repo} #{n}";
         }
+        // A Herdr tab: the message is typed into its terminal. When that fails (the tab was closed) it is queued below.
+        if (doc is { Local: true, Herdr: true } && await TypeIntoHerdrTabAsync(doc, text))
+        {
+            await log.WriteLineAsync($"{DateTime.Now:T} typed a message into the Herdr tab of {key}: {text}");
+            return $"sent message to {repo.Repo} #{n}";
+        }
         if (doc.Local)
         {
             if (await orc.AddMessageAsync(key, text) is null) return $"could not send message to {repo.Repo} #{n}: its session is gone";
             await log.WriteLineAsync($"{DateTime.Now:T} queued a message for {key}: {text}");
-            return $"queued message for {repo.Repo} #{n}" + (doc.Managed ? "" : " (it reads messages with get_messages)");
+            return $"queued message for {repo.Repo} #{n}" + (doc.Managed ? "" : doc.Herdr ? " (its Herdr tab could not be reached; it reads messages with get_messages)" : " (it reads messages with get_messages)");
         }
         if (!await CloudSessions.SendAsync(doc.Id, text, CancellationToken.None))
             return $"could not send message to {repo.Repo} #{n}: the message was not sent";
@@ -981,6 +1023,14 @@ async Task<string> MessageAsync(ConfigDoc config, CommandDoc cmd)
         await log.WriteLineAsync($"{DateTime.Now:T} could not send a message to {key}: {e.Message}");
         return $"could not send message to {repo.Repo} #{n}: {e.Message}";
     }
+}
+
+// Types a message into a Herdr session's tab, only while an agent is in it: after fx ends the tab is a shell that would run the text.
+async Task<bool> TypeIntoHerdrTabAsync(CloudDoc doc, string text)
+{
+    if (await HerdrTabs.TerminalOfAsync(doc, CancellationToken.None) is not { } terminal) return false;
+    return await HerdrTabs.StateAsync(terminal, CancellationToken.None) is HerdrState.Idle or HerdrState.Busy
+        && await HerdrTabs.SendAsync(terminal, text, CancellationToken.None);
 }
 
 // Nudges silent managed sessions and moves the ones that stayed silent to the cloud. A profile whose sessions were

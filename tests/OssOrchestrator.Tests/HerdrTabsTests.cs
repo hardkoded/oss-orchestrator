@@ -48,6 +48,55 @@ public class HerdrTabsTests
     }
 
     [Fact]
+    public void The_terminal_is_read_from_the_reply_and_a_reply_without_one_is_no_error()
+    {
+        Assert.Equal("t4s", HerdrTabs.TerminalIdOf("""{"tab":"tb1","terminal":"t4s"}"""));
+        Assert.Null(HerdrTabs.TerminalIdOf("""{"tab":"tb1"}"""));
+        Assert.Null(HerdrTabs.TerminalIdOf("nope"));
+    }
+
+    [Theory]
+    [InlineData("""{"state":"live","status":{"app":"fx","state":"done"}}""", HerdrState.Idle)]
+    [InlineData("""{"state":"live","status":{"app":"fx","state":"idle"}}""", HerdrState.Idle)]
+    [InlineData("""{"state":"live","status":{"app":"fx","state":"working"}}""", HerdrState.Busy)]
+    [InlineData("""{"state":"live","status":{"app":"fx","state":"blocked"}}""", HerdrState.Busy)]
+    [InlineData("""{"state":"live","status":null}""", HerdrState.NoAgent)]
+    [InlineData("""{"state":"live"}""", HerdrState.NoAgent)]
+    [InlineData("""{"state":"starting","status":null}""", HerdrState.Unknown)]
+    [InlineData("""{"state":"exited"}""", HerdrState.Gone)]
+    [InlineData("""{"state":"finished","status":{"app":"fx","state":"done"}}""", HerdrState.Gone)]
+    [InlineData("""{"error":{"kind":"not_found","message":"no terminal \"t9\""}}""", HerdrState.Gone)]
+    [InlineData("""{"error":{"kind":"busy","message":"core is restarting"}}""", HerdrState.Unknown)]
+    [InlineData("""{"error":"plain text"}""", HerdrState.Unknown)]
+    [InlineData("[]", HerdrState.Unknown)]
+    [InlineData("""{"state":1}""", HerdrState.Unknown)]
+    [InlineData("not json", HerdrState.Unknown)]
+    [InlineData("", HerdrState.Unknown)]
+    public void A_terminal_is_gone_only_when_hc_says_so_and_unreadable_is_unknown(string json, HerdrState expected)
+    {
+        Assert.Equal(expected, HerdrTabs.ParseState(json));
+    }
+
+    [Fact]
+    public void The_reason_a_terminal_is_gone_is_read_from_stderr_where_hc_prints_it()
+    {
+        const string gone = """{"error":{"kind":"not_found","message":"no terminal"}}""";
+        Assert.Equal(HerdrState.Gone, HerdrTabs.StateOf("", gone));
+        Assert.Equal(HerdrState.Idle, HerdrTabs.StateOf("""{"state":"live","status":{"state":"done"}}""", ""));
+        Assert.Equal(HerdrState.Unknown, HerdrTabs.StateOf("", ""));
+    }
+
+    [Fact]
+    public void The_terminal_of_a_tab_is_found_in_the_app_listing_for_a_session_opened_before_it_was_saved()
+    {
+        const string ls = """{"spaces":[{"id":"sp1","name":"OSS","tabs":[{"id":"tb1","name":"a","terminals":[{"terminal":"t7","pane":"p1"}]},{"id":"tb2","name":"b","terminals":[]}]}]}""";
+        Assert.Equal("t7", HerdrTabs.TerminalOfTab(ls, "tb1"));
+        Assert.Null(HerdrTabs.TerminalOfTab(ls, "tb2"));
+        Assert.Null(HerdrTabs.TerminalOfTab(ls, "tb9"));
+        Assert.Null(HerdrTabs.TerminalOfTab("nope", "tb1"));
+    }
+
+    [Fact]
     public void A_tab_is_named_after_the_repo_and_the_issue()
     {
         Assert.Equal("a#7", HerdrTabs.TabName("o/a", 7));

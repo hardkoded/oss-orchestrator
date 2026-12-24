@@ -241,11 +241,12 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             var path = GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, issue);
             var (added, addError) = await GitWorktree.AddAsync(target, profile.Pwd, settings.Repo, issue, ct);
             var tab = "";
+            var terminal = "";
             var error = added ? "" : $"could not create the worktree: {(addError.Length == 0 ? "git gave no reason" : addError)}";
             if (added)
             {
-                var (opened, tabOrError) = await HerdrTabs.OpenAsync(profile, settings.Repo, issue, path, LocalWork.Prompt(settings, issue, path), ct);
-                if (opened) tab = tabOrError; else { error = tabOrError; await GitWorktree.RemoveAsync(target, path, issue, false, CancellationToken.None); }
+                var (opened, tabOrError, openedTerminal) = await HerdrTabs.OpenAsync(profile, settings.Repo, issue, path, LocalWork.Prompt(settings, issue, path), ct);
+                if (opened) { tab = tabOrError; terminal = openedTerminal; } else { error = tabOrError; await GitWorktree.RemoveAsync(target, path, issue, false, CancellationToken.None); }
             }
             if (error.Length > 0)
             {
@@ -260,7 +261,12 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 try
                 {
                     var local = await orc.Store.LoadLocalAsync();
-                    if (local.Sessions.TryGetValue(key, out var saved)) { saved.HerdrTab = tab.Length == 0 ? null : tab; await orc.Store.SaveLocalAsync(local); }
+                    if (local.Sessions.TryGetValue(key, out var saved))
+                    {
+                        saved.HerdrTab = tab.Length == 0 ? null : tab;
+                        saved.HerdrTerminal = terminal.Length == 0 ? null : terminal;
+                        await orc.Store.SaveLocalAsync(local);
+                    }
                 }
                 finally { orc.Local.Release(); }
             }

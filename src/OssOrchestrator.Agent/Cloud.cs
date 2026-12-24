@@ -21,6 +21,8 @@ public sealed class CloudDoc
     public bool Herdr { get; set; }
     /// <summary>The Herdr tab of a Herdr session.</summary>
     public string? HerdrTab { get; set; }
+    /// <summary>The terminal (an hc address such as t4s) of a Herdr session's tab. Messages are typed into it.</summary>
+    public string? HerdrTerminal { get; set; }
     /// <summary>The id of the local agent profile that owns this session (see AgentProfileDoc).</summary>
     public string? ProfileId { get; set; }
     /// <summary>The worktree the session works in, as its machine knows it. The orchestrator creates it before the session and removes it when the session ends.</summary>

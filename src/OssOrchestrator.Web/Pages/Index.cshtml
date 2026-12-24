@@ -584,6 +584,7 @@
                     @if (s.LocalQueued) { <p class="chip">queued for local: waits for a free slot</p> }
                     @if (s.LocalMoveError is not null) { <p class="chip warn">@s.LocalMoveError</p> }
                     @if (s.Managed) { <p class="chip">managed · fx ACP</p> }
+                    @if (s.Herdr) { <p class="chip">fx tab in Herdr</p> }
                     @if (!string.IsNullOrWhiteSpace(s.Host)) { <p class="chip">@s.Host</p> }
                     @if (s.Worktree is not null) { <p class="sub">Worktree <code>@s.Worktree</code></p> }
                     @if (s.Transcript is not null)
@@ -704,7 +705,8 @@
                         <input name="text" maxlength="4000" placeholder="Message this session…" aria-label="Message to @Short(s.Repo) #@s.Issue" disabled="@messageWaits" required />
                         <button type="submit" disabled="@messageWaits">@(messageWaits ? "Waiting for the agent" : "Send message")</button>
                     </form>
-                    @if (s.Local && !s.Managed) { <p class="sub">A local agent reads this with get_messages.</p> }
+                    @if (s.Herdr) { <p class="sub">The message is typed into the session's Herdr tab while it can be reached, and otherwise kept for the worker to read with get_messages.</p> }
+                    else if (s.Local && !s.Managed) { <p class="sub">A local agent reads this with get_messages.</p> }
                 </article>
             }
         </aside>
