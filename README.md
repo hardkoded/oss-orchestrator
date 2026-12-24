@@ -88,7 +88,7 @@ An issue with the `top-priority` label starts before every other issue, across a
 
 ## Releasing an issue
 
-The Release button in a session's details hands an in-progress issue to you. A cloud session is sent a stop message first (it is not touched again, and an existing PR is left as it is); a local session cannot be sent to, so the orchestrator simply stops tracking it and you manage it in its terminal. Either way the issue gets the `blocked` label, so nothing takes it again until you return it to the queue from the Backlog tab. Parking an issue does none of this to the session itself: the worker keeps running, untracked.
+The Release button in a session's details hands an in-progress issue to you. A cloud session is sent a stop message first (it is not touched again, and an existing PR is left as it is); a local session cannot be sent to, so the orchestrator simply stops tracking it and you manage it in its terminal. A managed session is stopped and a Herdr tab closed, with their worktrees left for you. Release does not add the `blocked` label: the issue goes back to the queue and may be taken again. To keep it out, park it: parking adds `blocked` and does none of this to the session itself, so the worker keeps running, untracked.
 
 ## Waiting on another issue or PR
 

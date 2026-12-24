@@ -673,10 +673,10 @@
                         @if (s.CloudSessionUrl is not null && url != s.CloudSessionUrl) { <a class="button" href="@s.CloudSessionUrl" target="_blank" rel="noopener">Open session ↗</a> }
                         <a class="button" href="@IssueUrl(s.Repo, s.Issue)" target="_blank" rel="noopener">Open issue ↗</a>
                         @if (s.PrUrl is not null && url != s.PrUrl) { <a class="button" href="@s.PrUrl" target="_blank" rel="noopener">Open PR ↗</a> }
-                        @if (s.Managed)
+                        @if (s.Managed || s.Herdr)
                         {
                             <button class="quiet" form="act" name="cmd" value="to_cloud|@s.Repo|@s.Issue" disabled="@moveWaits"
-                                    data-confirm="Restart #@s.Issue in the cloud? The local agent is stopped. Only pushed work moves; its worktree stays on disk.">
+                                    data-confirm="Restart #@s.Issue in the cloud? The local agent is stopped@(s.Herdr ? " and its Herdr tab closed" : ""). Only pushed work moves; its worktree stays on disk.">
                                 @(moveWaits ? "Waiting for the agent" : "Switch to cloud")
                             </button>
                         }
@@ -688,7 +688,7 @@
                             </button>
                         }
                         <button class="quiet release" form="act" name="cmd" value="release|@s.Repo|@s.Issue" disabled="@releaseWaits"
-                                data-confirm="Release #@s.Issue? @(s.Local ? "The orchestrator stops tracking the local session" : "Its cloud session is told to stop and the orchestrator stops tracking it"), and adds the blocked label so the issue stays parked until you return it to the queue. @(s.Local ? "You manage the local session from here." : "You manage the issue from here.")">
+                                data-confirm="Release #@s.Issue? @(s.Local ? "The orchestrator stops tracking the local session" : "Its cloud session is told to stop and the orchestrator stops tracking it"). The issue is not parked: it goes back to the queue and may be taken again. Use Park to keep it out.">
                             @(releaseWaits ? "Waiting for the agent" : "Release issue")
                         </button>
                         <button class="quiet park" form="act" name="cmd" value="block_session|@s.Repo|@s.Issue" disabled="@parkWaits"

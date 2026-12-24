@@ -1078,14 +1078,14 @@ async Task<PrInfo?> OpenPrAsync(RepoDoc repo, int issue)
     catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read the open PRs of {repo.Repo} for the handover of #{issue}: {e.Message}"); return null; }
 }
 
-// Restarts a managed local session in the cloud. The cloud session starts first, so a failure leaves the local agent
+// Restarts a managed local session, or one in a Herdr tab, in the cloud. The cloud session starts first, so a failure leaves the local agent
 // running. The worktree stays on disk: only pushed work moves.
 async Task<string> ToCloudAsync(ConfigDoc config, string? repoName, int? issue)
 {
     var repo = config.Repos.FirstOrDefault(r => r.Repo == repoName);
     if (repo is null) return $"unknown repo {repoName}";
     if (issue is not int n) return "missing issue number";
-    if (repo.Cloud.GetValueOrDefault(n.ToString()) is not { Managed: true } tracked)
+    if (repo.Cloud.GetValueOrDefault(n.ToString()) is not { } tracked || !(tracked.Managed || tracked.Herdr))
         return $"could not move {repo.Repo} #{n} to the cloud: it has no local agent that the orchestrator runs";
     if (dryRun) return $"dry run: would move {repo.Repo} #{n} to the cloud";
     CloudDoc cloud;
@@ -1106,7 +1106,9 @@ async Task<string> ToCloudAsync(ConfigDoc config, string? repoName, int? issue)
         catch (Exception stop) { await log.WriteLineAsync($"{DateTime.Now:T} could not stop the new cloud session {cloud.Url} of {key}: {stop.Message}"); }
         return $"could not move {repo.Repo} #{n} to the cloud: {e.Message}. The new cloud session was told to stop";
     }
-    await managed.StopAsync(key);
+    herdrUnreadable.Remove(key);
+    if (tracked.Managed) await managed.StopAsync(key);
+    else if (!string.IsNullOrEmpty(tracked.HerdrTab)) await HerdrTabs.CloseAsync(tracked.HerdrTab, CancellationToken.None);
     await ClearNeedsAnswerAsync(repo, n);
     return $"moved {repo.Repo} #{n} to the cloud: {cloud.Url} (its worktree at {tracked.Worktree} is left for you)";
 }
@@ -1287,9 +1289,10 @@ static async Task<string> BlockSessionAsync(ConfigDoc config, CommandDoc cmd, bo
     return $"blocked {repo.Repo} #{n} and stopped tracking its session";
 }
 
-// Releases an issue from its session, for the user to manage. Like parking, the blocked label is set first so the
-// orchestrator never takes the issue again until it is returned to the queue. Then a cloud session is told to stop,
-// while a local agent cannot be sent to, so its session is simply dropped and the user manages it in that terminal.
+// Releases an issue from its session. The blocked label is not set, so the issue goes back to the queue: nothing
+// parks it, and the orchestrator may take it again (Park is the way to keep an issue from being taken). A cloud
+// session is told to stop, while a local agent cannot be sent to, so its session is simply dropped. A managed
+// session is stopped and a Herdr tab closed; their worktrees are left for the user.
 static async Task<string> ReleaseAsync(ConfigDoc config, CommandDoc cmd, bool dryRun, OrcContext orc, ManagedAgents managed, TextWriter log)
 {
     var repo = config.Repos.FirstOrDefault(r => r.Repo == cmd.Repo);
@@ -1300,17 +1303,7 @@ static async Task<string> ReleaseAsync(ConfigDoc config, CommandDoc cmd, bool dr
         ? $"release {repo.Repo} #{n} and stop tracking its local session"
         : $"tell the cloud session of {repo.Repo} #{n} to stop and release it";
     if (dryRun) return $"dry run: would {change}";
-    // The blocked label is set first, as when parking: if that fails, the session keeps running and stays tracked.
-    // A stop message that fails afterwards leaves the issue blocked but the session tracked, so Release can be pressed again.
-    try
-    {
-        await IssueLabels.MarkBlockedAsync(repo.Folder, n, CancellationToken.None);
-    }
-    catch (Exception e)
-    {
-        await log.WriteLineAsync($"{DateTime.Now:T} could not park {repo.Repo}#{n} on release: {e.Message}");
-        return $"could not release {repo.Repo} #{n}: {e.Message}";
-    }
+    // A stop message that fails leaves the session tracked, so Release can be pressed again.
     var gone = false;
     if (tracked is { Local: false } && tracked.Id.Length > 0)
     {
@@ -1335,6 +1328,7 @@ static async Task<string> ReleaseAsync(ConfigDoc config, CommandDoc cmd, bool dr
     // A local session gets no stop message: the user manages it in its terminal from here. A managed one is
     // stopped over ACP instead (its fx session is closed); its worktree is kept for the user.
     if (tracked is { Managed: true }) await managed.StopAsync(LocalDoc.Key(repo.Repo, n));
+    if (tracked is { Herdr: true, HerdrTab: { Length: > 0 } tab }) await HerdrTabs.CloseAsync(tab, CancellationToken.None);
     if (repo.Cloud.Remove(n.ToString(), out var released) && released.Local) await orc.ForgetAsync(LocalDoc.Key(repo.Repo, n));
     // The issue is released, so none of the session's labels stay on it.
     foreach (var clear in new Func<Task>[]
@@ -1350,9 +1344,10 @@ static async Task<string> ReleaseAsync(ConfigDoc config, CommandDoc cmd, bool dr
     var stopped = gone ? " (its cloud session was already gone)" : "";
     var how = tracked is null ? "no session was tracked"
         : tracked.Managed ? $"stopped its managed session (its worktree at {tracked.Worktree} is left for you)"
+        : tracked.Herdr ? $"closed its Herdr tab (its worktree at {tracked.Worktree} is left for you)"
         : tracked.Local ? "its local session is left for the user to manage"
         : "told its cloud session to stop";
-    return $"released {repo.Repo} #{n}: {how}{stopped} and stopped tracking it";
+    return $"released {repo.Repo} #{n}: {how}{stopped} and stopped tracking it; it is back in the queue";
 }
 
 // Adds or removes the top-priority label on GitHub, the only record of the priority.
