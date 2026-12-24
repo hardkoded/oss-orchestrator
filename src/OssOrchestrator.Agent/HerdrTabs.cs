@@ -197,6 +197,19 @@ public static class HerdrTabs
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested)) { return false; }
     }
 
+    /// <summary>What a session's terminal shows now, or null when hc cannot read it.</summary>
+    public static async Task<string?> ReadAsync(string terminal, CancellationToken ct)
+    {
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(30));
+            var (code, stdout, _) = await RunAsync(HcPath, ["read", terminal], limit.Token);
+            return code == 0 ? stdout : null;
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested)) { return null; }
+    }
+
     /// <summary>The state of a session's terminal. A call that fails or takes more than 30 seconds is <see cref="HerdrState.Unknown"/>,
     /// never Gone: a hung or restarting hc must not end a session.</summary>
     public static async Task<HerdrState> StateAsync(string terminal, CancellationToken ct)

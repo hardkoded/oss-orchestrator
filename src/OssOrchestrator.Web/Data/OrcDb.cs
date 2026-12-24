@@ -27,6 +27,8 @@ public sealed class ConfigDoc
     public bool ConflictMessages { get; set; } = true;
     /// <summary>Auto-merge waits for Copilot to review the head commit. Off where Copilot does not review every push.</summary>
     public bool CopilotReview { get; set; } = true;
+    /// <summary>A local session whose last message contains one of these texts is moved to the cloud. One list for all agents.</summary>
+    public List<string> SwitchTexts { get; set; } = ["The reply reached the output limit"];
     public List<RepoDoc> Repos { get; set; } = [];
 }
 

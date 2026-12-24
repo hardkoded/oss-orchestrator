@@ -21,6 +21,7 @@ public static class Activity
             "resume" => $"Resume {repo}",
             "auto" => $"{(string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) ? "Take" : "Stop taking")} new issues from {repo}",
             "copilot_review" => $"{(string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) ? "Wait for" : "Stop waiting for")} Copilot review before auto-merging",
+            "switch_texts" => "Set the texts that switch a local session to the cloud",
             "limit" => $"Set work slots to {value}",
             "sessions" => $"Set max sessions to {value}",
             "ignore" => $"Ignore {issue}",

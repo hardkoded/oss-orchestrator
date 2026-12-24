@@ -99,6 +99,26 @@ public sealed class IndexModel(OrcDb db, IMemoryCache cache) : PageModel
         return RedirectToPage();
     }
 
+    /// <summary>Sets the texts that move a local session to the cloud when its last message contains one. One per line.</summary>
+    public async Task<IActionResult> OnPostSwitchTextsAsync(string? texts)
+    {
+        try
+        {
+            var (command, error) = CommandFactory.Build("switch_texts", null, null, texts, User.Identity?.Name);
+            if (command is null) TempData["Message"] = error;
+            else
+            {
+                await db.QueueAsync(command);
+                TempData["Message"] = $"Sent: {Activity.Describe(command)}.";
+            }
+        }
+        catch (Exception e)
+        {
+            TempData["Message"] = $"Could not save the texts: {e.Message}";
+        }
+        return RedirectToPage();
+    }
+
     /// <summary>Creates, edits or deletes one local agent profile. Profiles live in the database; the agent reads them each pass.</summary>
     public async Task<IActionResult> OnPostAgentAsync(string? id, string? name, string? pwd, string? model, string? provider,
         string? effort, string? permission, string? repo, bool? enabled, string? delete, string? host, string? repofolder, int? maxlive, string? herdrspace)

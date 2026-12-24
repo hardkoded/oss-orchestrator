@@ -282,6 +282,16 @@
                     </button>
                 </div>
             }
+            @if (config is not null)
+            {
+                var textsWaits = Model.IsPending(null, null, "switch_texts");
+                <form method="post" asp-page-handler="SwitchTexts" class="repo">
+                    <b>Switch to cloud on</b>
+                    <span class="sub">One text per line. A local agent whose last message contains one (any case) is moved to the cloud.</span>
+                    <textarea name="texts" rows="3" maxlength="10000" aria-label="Texts that switch a local agent to the cloud" disabled="@textsWaits">@string.Join("\n", config.SwitchTexts)</textarea>
+                    <button type="submit" disabled="@textsWaits">@(textsWaits ? "Waiting for the agent" : "Save texts")</button>
+                </form>
+            }
             @if (state?.McpUrl is { } mcp)
             {
                 <div class="repo mcp">

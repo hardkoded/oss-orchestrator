@@ -42,6 +42,8 @@ var profileVersions = new HashSet<string>();
 var forcedMoves = new Dictionary<string, int>();
 // When a merged Herdr session's tab first could not be read, so an unreadable one is held for a limited time only.
 var herdrUnreadable = new Dictionary<string, DateTimeOffset>();
+// The last move to the cloud tried for a session whose message matched a switch text: what it said and when.
+var switchTried = new Dictionary<string, (int Hash, DateTimeOffset At)>();
 
 await log.WriteLineAsync($"orc agent started (dryRun={dryRun}, safety-net pass every {intervalSec}s, wakes on GitHub events, database = source of truth)");
 
@@ -655,6 +657,10 @@ while (true)
         try { await CheckStuckAsync(config, shown, prs); }
         catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not check the managed local agents for stuck sessions: {e.Message}"); }
 
+        // A local agent whose last message says it cannot go on (one of the configured texts) is moved to the cloud.
+        try { await SwitchOnTextsAsync(config); }
+        catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not check the last messages of the local agents: {e.Message}"); }
+
         await managed.FlushAsync(config);
         var snapshot = new StateDoc
         {
@@ -1037,6 +1043,40 @@ async Task<bool> TypeIntoHerdrTabAsync(CloudDoc doc, string text)
     if (await HerdrTabs.TerminalOfAsync(doc, CancellationToken.None) is not { } terminal) return false;
     return await HerdrTabs.StateAsync(terminal, CancellationToken.None) is HerdrState.Idle or HerdrState.Busy
         && await HerdrTabs.SendAsync(terminal, text, CancellationToken.None);
+}
+
+// Moves a managed or Herdr tab session to the cloud when its agent has stopped and its last message contains one of
+// the texts of the config. A running agent is left alone, since a text further up its output may be old.
+async Task SwitchOnTextsAsync(ConfigDoc config)
+{
+    foreach (var gone in switchTried.Keys.Where(k => !config.Repos.Any(r => r.Cloud.Any(c => LocalDoc.Key(r.Repo, int.Parse(c.Key)) == k))).ToList()) switchTried.Remove(gone);
+    if (dryRun || config.SwitchTexts.Count == 0) return;
+    foreach (var repo in config.Repos.ToList())
+    {
+        foreach (var (issueKey, doc) in repo.Cloud.ToList())
+        {
+            if (!doc.Local || !(doc.Managed || doc.Herdr)) continue;
+            var number = int.Parse(issueKey);
+            var key = LocalDoc.Key(repo.Repo, number);
+            string? last = null;
+            if (doc.Managed)
+            {
+                if (managed.IsIdle(key) && managed.Transcript(key) is { } transcript)
+                    last = transcript[Math.Max(0, transcript.Length - SwitchTexts.TranscriptTail)..];
+            }
+            else if (await HerdrTabs.TerminalOfAsync(doc, CancellationToken.None) is { } terminal
+                && await HerdrTabs.StateAsync(terminal, CancellationToken.None) is HerdrState.Idle
+                && await HerdrTabs.ReadAsync(terminal, CancellationToken.None) is { } screen)
+                last = SwitchTexts.LastLines(screen, SwitchTexts.TerminalLines);
+            if (SwitchTexts.Match(last, config.SwitchTexts) is not { } text) continue;
+            // A move that failed is not tried again on the next pass: only when the message changed or after a back-off.
+            var seen = last!.GetHashCode();
+            if (switchTried.TryGetValue(key, out var before) && before.Hash == seen && DateTimeOffset.UtcNow - before.At < SwitchTexts.RetryAfter) continue;
+            switchTried[key] = (seen, DateTimeOffset.UtcNow);
+            var result = await ToCloudAsync(config, repo.Repo, number);
+            await log.WriteLineAsync($"{DateTime.Now:T} {key} said \"{text}\": {result}");
+        }
+    }
 }
 
 // Nudges silent managed sessions and moves the ones that stayed silent to the cloud. A profile whose sessions were

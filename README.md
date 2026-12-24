@@ -88,6 +88,8 @@ An issue with the `top-priority` label starts before every other issue, across a
 
 ## Releasing an issue
 
+The dashboard's "Switch to cloud on" box holds one list of texts, one per line (it starts with "The reply reached the output limit"). When a managed session is idle, or an fx tab in Herdr is idle, and its last message (the end of the transcript, or the last 15 lines of the terminal) contains one of them in any case, the agent moves the session to the cloud as the Switch to cloud button does.
+
 The Release button in a session's details hands an in-progress issue to you. A cloud session is sent a stop message first (it is not touched again, and an existing PR is left as it is); a local session cannot be sent to, so the orchestrator simply stops tracking it and you manage it in its terminal. A managed session is stopped and a Herdr tab closed, with their worktrees left for you. Release does not add the `blocked` label: the issue goes back to the queue and may be taken again. To keep it out, park it: parking adds `blocked` and does none of this to the session itself, so the worker keeps running, untracked.
 
 ## Waiting on another issue or PR

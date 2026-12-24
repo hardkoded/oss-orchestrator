@@ -139,3 +139,41 @@ public class HerdrTabsTests
         Assert.Null(OssOrchestrator.Web.Data.AgentProfileDoc.Validate(profile));
     }
 }
+
+public class SwitchTextsTests
+{
+    [Fact]
+    public void Parse_trims_drops_blanks_and_repeats()
+    {
+        Assert.Equal(["a b", "C"], SwitchTexts.Parse("  a b \n\n C \nA B\r\nc"));
+        Assert.Empty(SwitchTexts.Parse(null));
+    }
+
+    [Fact]
+    public void Parse_cuts_long_lines_and_long_lists()
+    {
+        Assert.Equal(SwitchTexts.MaxLength, SwitchTexts.Parse(new string('x', 500))[0].Length);
+        Assert.Equal(SwitchTexts.MaxTexts, SwitchTexts.Parse(string.Join('\n', Enumerable.Range(0, 80))).Count);
+    }
+
+    [Theory]
+    [InlineData("Error: the reply reached the OUTPUT limit.", true)]
+    [InlineData("all good", false)]
+    [InlineData("", false)]
+    public void Match_ignores_case(string message, bool matches)
+    {
+        Assert.Equal(matches ? "The reply reached the output limit" : null, SwitchTexts.Match(message, SwitchTexts.Defaults()));
+    }
+
+    [Fact]
+    public void Match_skips_blank_texts()
+    {
+        Assert.Null(SwitchTexts.Match("anything", ["", "  "]));
+    }
+
+    [Fact]
+    public void LastLines_keeps_the_end_without_blank_lines()
+    {
+        Assert.Equal("c\nd", SwitchTexts.LastLines("a\n\nb\n  \nc\nd\n", 2));
+    }
+}
