@@ -947,7 +947,7 @@ async Task<bool> CleaningUpAsync(RepoDoc repo, int issue, CloudDoc doc, bool mer
     return true;
 }
 
-// Ends a local session for good: a managed session's fx process is stopped and its worktree removed. The branch
+// Ends a local session for good: a managed session's fx process is stopped, a Herdr tab closed, and its worktree removed. The branch
 // is deleted too when its PR is finished, since the work is on the remote then.
 async Task EndLocalSessionAsync(RepoDoc repo, int issue, CloudDoc doc, bool prFinished)
 {
@@ -956,6 +956,12 @@ async Task EndLocalSessionAsync(RepoDoc repo, int issue, CloudDoc doc, bool prFi
     if (doc.Managed || doc.Herdr)
     {
         if (doc.Managed) await managed.StopAsync(key);
+        // The issue is closed or its PR is finished: the tab goes with the session, before its worktree.
+        if (doc.Herdr && !dryRun && !string.IsNullOrEmpty(doc.HerdrTab))
+        {
+            var closed = await HerdrTabs.CloseAsync(doc.HerdrTab, CancellationToken.None);
+            await log.WriteLineAsync($"{DateTime.Now:T} {(closed ? "closed" : "could not close")} the Herdr tab of {key}");
+        }
         if (!string.IsNullOrEmpty(doc.Worktree))
         {
             // The session's snapshot says which machine the worktree is on, so cleanup works after profile edits.

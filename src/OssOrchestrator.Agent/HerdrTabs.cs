@@ -37,6 +37,9 @@ public static class HerdrTabs
         "--focus", "false",
     ];
 
+    /// <summary>The arguments of <c>herdr-app do tab.close</c>. Pure.</summary>
+    public static string[] TabCloseArgs(string tabId) => ["do", "tab.close", "--id", tabId, "--confirmed", "true"];
+
     /// <summary>The id of the space with this name (case-insensitive) in the output of <c>herdr-app ls</c>, or null. Pure.</summary>
     public static string? FindSpace(string lsJson, string name)
     {
@@ -164,6 +167,20 @@ public static class HerdrTabs
             return code == 0 ? (true, TabIdOf(stdout) ?? "", TerminalIdOf(stdout) ?? "") : (false, $"herdr-app tab.new failed: {stderr.Trim()}{stdout.Trim()}", "");
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException or JsonException) { return (false, $"herdr-app did not run: {e.Message}", ""); }
+    }
+
+    /// <summary>Closes a session's tab, and the fx in it. True when the tab is closed or was already gone; false when the app
+    /// refused, could not be run or took more than 30 seconds.</summary>
+    public static async Task<bool> CloseAsync(string tabId, CancellationToken ct)
+    {
+        try
+        {
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromSeconds(30));
+            var (code, stdout, stderr) = await RunAsync(TabCloseArgs(tabId), limit.Token);
+            return code == 0 || (stdout + stderr).Contains("not_found", StringComparison.Ordinal);
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested)) { return false; }
     }
 
     /// <summary>Types a message into a session's terminal and presses Enter (hc waits while the user is typing, so it never

@@ -10,6 +10,12 @@ public class HerdrTabsTests
         new() { Id = "a", Name = "w", Pwd = "/w", Repo = "o/a", PermissionMode = mode, Model = model, Effort = effort, Provider = provider, HerdrSpace = "OSS" };
 
     [Fact]
+    public void TabCloseArgs_confirms_the_close_of_the_tab()
+    {
+        Assert.Equal(["do", "tab.close", "--id", "t9", "--confirmed", "true"], HerdrTabs.TabCloseArgs("t9"));
+    }
+
+    [Fact]
     public void The_tab_runs_fx_with_the_flags_of_an_acp_session_and_no_acp_subcommand()
     {
         Assert.Equal(["fx", "--model", "gpt", "--provider", "codex", "--effort", "high", "--permission-mode", "auto"],
