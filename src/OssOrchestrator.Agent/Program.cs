@@ -926,7 +926,7 @@ async Task<bool> CleaningUpAsync(RepoDoc repo, int issue, CloudDoc doc, bool mer
             state = HerdrState.Gone;
         }
         else herdrUnreadable.Remove(key);
-        live = state is HerdrState.Idle or HerdrState.Busy;
+        live = state is HerdrState.Idle or HerdrState.Busy or HerdrState.Errored;
         // Right after the message the tab can still say idle, before the worker starts its turn.
         idle = state == HerdrState.Idle && !(doc.CleanupSentAt is { } asked && now - asked < MergeCleanup.HerdrSettle);
     }
@@ -1041,12 +1041,12 @@ async Task<string> MessageAsync(ConfigDoc config, CommandDoc cmd)
 async Task<bool> TypeIntoHerdrTabAsync(CloudDoc doc, string text)
 {
     if (await HerdrTabs.TerminalOfAsync(doc, CancellationToken.None) is not { } terminal) return false;
-    return await HerdrTabs.StateAsync(terminal, CancellationToken.None) is HerdrState.Idle or HerdrState.Busy
+    return await HerdrTabs.StateAsync(terminal, CancellationToken.None) is HerdrState.Idle or HerdrState.Busy or HerdrState.Errored
         && await HerdrTabs.SendAsync(terminal, text, CancellationToken.None);
 }
 
 // Moves a managed or Herdr tab session to the cloud when its agent has stopped and its last message contains one of
-// the texts of the config. A running agent is left alone, since a text further up its output may be old.
+// the texts of the config. An agent that is idle or stopped on an error is checked; a running one is left alone, since a text further up its output may be old.
 async Task SwitchOnTextsAsync(ConfigDoc config)
 {
     foreach (var gone in switchTried.Keys.Where(k => !config.Repos.Any(r => r.Cloud.Any(c => LocalDoc.Key(r.Repo, int.Parse(c.Key)) == k))).ToList()) switchTried.Remove(gone);
@@ -1065,7 +1065,7 @@ async Task SwitchOnTextsAsync(ConfigDoc config)
                     last = transcript[Math.Max(0, transcript.Length - SwitchTexts.TranscriptTail)..];
             }
             else if (await HerdrTabs.TerminalOfAsync(doc, CancellationToken.None) is { } terminal
-                && await HerdrTabs.StateAsync(terminal, CancellationToken.None) is HerdrState.Idle
+                && await HerdrTabs.StateAsync(terminal, CancellationToken.None) is HerdrState.Idle or HerdrState.Errored
                 && await HerdrTabs.ReadAsync(terminal, CancellationToken.None) is { } screen)
                 last = SwitchTexts.LastLines(screen, SwitchTexts.TerminalLines);
             if (SwitchTexts.Match(last, config.SwitchTexts) is not { } text) continue;

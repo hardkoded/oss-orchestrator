@@ -66,6 +66,7 @@ public class HerdrTabsTests
     [InlineData("""{"state":"live","status":{"app":"fx","state":"idle"}}""", HerdrState.Idle)]
     [InlineData("""{"state":"live","status":{"app":"fx","state":"working"}}""", HerdrState.Busy)]
     [InlineData("""{"state":"live","status":{"app":"fx","state":"blocked"}}""", HerdrState.Busy)]
+    [InlineData("""{"state":"live","status":{"app":"fx","state":"error"}}""", HerdrState.Errored)]
     [InlineData("""{"state":"live","status":null}""", HerdrState.NoAgent)]
     [InlineData("""{"state":"live"}""", HerdrState.NoAgent)]
     [InlineData("""{"state":"starting","status":null}""", HerdrState.Unknown)]

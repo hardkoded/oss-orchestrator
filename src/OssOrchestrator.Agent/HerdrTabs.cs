@@ -4,8 +4,9 @@ using System.Text.Json;
 namespace OssOrchestrator.Agent;
 
 /// <summary>What a session's Herdr terminal is doing. Unknown means hc could not say, which is not the same as gone. NoAgent is a
-/// live terminal with no agent in it (fx ended and left a shell), where typed text would run as shell commands.</summary>
-public enum HerdrState { Unknown, Gone, NoAgent, Idle, Busy }
+/// live terminal with no agent in it (fx ended and left a shell), where typed text would run as shell commands. Errored is an agent
+/// that stopped on an error and waits at its prompt.</summary>
+public enum HerdrState { Unknown, Gone, NoAgent, Idle, Busy, Errored }
 
 /// <summary>
 /// Opens a local session as an fx tab in a space of the Herdr app, through the app's CLI (herdr-app). The
@@ -98,9 +99,9 @@ public static class HerdrTabs
             if (state.GetString() is "finished" or "exited" or "killed" or "dead") return HerdrState.Gone;
             if (state.GetString() != "live") return HerdrState.Unknown;
             if (!root.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.Object) return HerdrState.NoAgent;
-            // Done or idle wait for input. Working, blocked and any other status count as busy.
-            return status.TryGetProperty("state", out var s) && s.ValueKind == JsonValueKind.String && s.GetString() is "done" or "idle"
-                ? HerdrState.Idle : HerdrState.Busy;
+            // Done or idle wait for input, and so does an agent that stopped on an error. Working, blocked and any other status count as busy.
+            var name = status.TryGetProperty("state", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+            return name switch { "done" or "idle" => HerdrState.Idle, "error" => HerdrState.Errored, _ => HerdrState.Busy };
         }
         catch (JsonException) { return HerdrState.Unknown; }
     }
