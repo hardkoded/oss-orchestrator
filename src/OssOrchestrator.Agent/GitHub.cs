@@ -151,17 +151,20 @@ public sealed class GitHub
     /// Squash-merges the open PRs that <see cref="AutoMerge"/> allows. Each is pinned to the commit that was checked, so
     /// a push in between makes GitHub refuse. A PR that fails is logged and left open.
     /// </summary>
-    public async Task MergeReadyPrsAsync(string folder, string repo, bool dryRun, bool requireCopilotReview, TextWriter log, CancellationToken ct)
+    public async Task MergeReadyPrsAsync(string folder, string repo, bool dryRun, bool requireCopilotReview, bool sleeping, TextWriter log, CancellationToken ct)
     {
-        using var list = JsonDocument.Parse(await RunAsync(folder, ct, "pr", "list", "--state", "open", "--label", AutoMerge.Label,
-            "--limit", "50", "--json", "number"));
+        foreach (var (f, r, n) in unlabeled.Where(u => u.Folder == folder).ToList())
+            await LabelMergedWhileSleepingAsync(f, r, n, log, ct);
+        // While the user sleeps, every open PR is a candidate, not only the ones a worker marked ready.
+        var filter = sleeping ? Array.Empty<string>() : ["--label", AutoMerge.Label];
+        using var list = JsonDocument.Parse(await RunAsync(folder, ct, ["pr", "list", "--state", "open", .. filter, "--limit", "50", "--json", "number"]));
         foreach (var number in list.RootElement.EnumerateArray().Select(e => e.GetProperty("number").GetInt32()))
         {
             try
             {
                 using var answer = JsonDocument.Parse(await RunAsync(folder, ct, "api", "graphql", "-f", $"query={AutoMerge.Query}",
                     "-F", "owner={owner}", "-F", "name={repo}", "-F", $"number={number}"));
-                var (reason, head) = AutoMerge.Refusal(answer.RootElement, requireCopilotReview);
+                var (reason, head) = AutoMerge.Refusal(answer.RootElement, requireCopilotReview, sleeping);
                 if (reason is not null)
                     await log.WriteLineAsync($"{DateTime.Now:T} not merging {repo} PR #{number}: {reason}");
                 else if (dryRun)
@@ -170,11 +173,52 @@ public sealed class GitHub
                 {
                     await RunAsync(folder, ct, "pr", "merge", $"{number}", "--squash", "--match-head-commit", head);
                     await log.WriteLineAsync($"{DateTime.Now:T} merged {repo} PR #{number} at {head}");
+                    if (sleeping) await LabelMergedWhileSleepingAsync(folder, repo, number, log, ct);
                 }
             }
             catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not merge {repo} PR #{number}: {e.Message}"); }
         }
     }
+
+    private readonly HashSet<(string Folder, string Repo, int Number)> unlabeled = [];
+
+    /// <summary>Marks a PR merged during the user's sleep, for the dashboard's review tab. A failure only leaves the PR out of the tab.</summary>
+    private async Task LabelMergedWhileSleepingAsync(string folder, string repo, int number, TextWriter log, CancellationToken ct)
+    {
+        try
+        {
+            try { await RunAsync(folder, ct, "label", "create", SleepSchedule.MergedLabel); }
+            catch (InvalidOperationException e) when (e.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase)) { }
+            await RunAsync(folder, ct, "pr", "edit", number.ToString(), "--add-label", SleepSchedule.MergedLabel);
+            unlabeled.Remove((folder, repo, number));
+        }
+        catch (Exception e)
+        {
+            // The PR is merged, so nothing else would find it again: the label is tried on the next pass.
+            unlabeled.Add((folder, repo, number));
+            await log.WriteLineAsync($"{DateTime.Now:T} merged {repo} PR #{number} but could not label it {SleepSchedule.MergedLabel}: {e.Message}");
+        }
+    }
+
+    /// <summary>The merged PRs of a repo that still carry the merged-while-sleeping label, newest first.</summary>
+    public async Task<IReadOnlyList<SleptPr>> SleptMergedAsync(string folder, string repo, CancellationToken ct)
+    {
+        var json = await RunAsync(folder, ct, "pr", "list", "--state", "merged", "--label", SleepSchedule.MergedLabel,
+            "--limit", "100", "--json", "number,title,url,mergedAt");
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.EnumerateArray().Select(e => new SleptPr
+        {
+            Repo = repo,
+            Number = e.GetProperty("number").GetInt32(),
+            Title = e.GetProperty("title").GetString() ?? "",
+            Url = e.GetProperty("url").GetString() ?? "",
+            MergedAt = e.TryGetProperty("mergedAt", out var at) && at.TryGetDateTimeOffset(out var when) ? when : null,
+        }).OrderByDescending(p => p.MergedAt).ToList();
+    }
+
+    /// <summary>The user reviewed a PR merged during their sleep: it loses the label, so it leaves the dashboard's tab.</summary>
+    public Task DismissSleptAsync(string folder, int pr, CancellationToken ct) =>
+        RunAsync(folder, ct, "pr", "edit", pr.ToString(), "--remove-label", SleepSchedule.MergedLabel);
 
     /// <summary>One PR by number, read again. The conflict sweep re-reads PRs whose mergeable is still UNKNOWN after a merge.</summary>
     public async Task<PrInfo> PrAsync(string folder, int number, CancellationToken ct)

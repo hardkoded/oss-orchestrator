@@ -92,6 +92,17 @@ The dashboard's "Switch to cloud on" box holds one list of texts, one per line (
 
 The Release button in a session's details hands an in-progress issue to you. A cloud session is sent a stop message first (it is not touched again, and an existing PR is left as it is); a local session cannot be sent to, so the orchestrator simply stops tracking it and you manage it in its terminal. A managed session is stopped and a Herdr tab closed, with their worktrees left for you. Release does not add the `blocked` label: the issue goes back to the queue and may be taken again. To keep it out, park it: parking adds `blocked` and does none of this to the session itself, so the worker keeps running, untracked.
 
+## Sleeping
+
+The dashboard's Repos tab has a **Sleeping** box: a switch, the days that are all sleep (Saturday and Sunday), and the hours of the other days (18 to 6). It is off until you turn it on, and the hours are the agent machine's local time. While the schedule applies:
+
+- An issue whose session waits for an answer (`needs-answer`) gets the `sleeping-blocked` and `blocked` labels and its session is released like the Release button does (a cloud session is told to stop, a local one is stopped or dropped, worktrees stay). The first pass after the schedule ends removes both labels, so the issue goes back to the queue.
+- Every open PR of yours that targets the default branch and passes the auto-merge checks is squash-merged, whether a worker marked it `ready-to-merge` or not: no draft, no fork, no conflicts, no requested changes, no unresolved threads, all checks green, and Copilot reviewed it when that setting is on. A merged PR gets the `merged-while-sleeping` label.
+- A person who wrote on a PR after its last commit holds it, even while sleeping.
+- The dashboard's **Slept** tab lists the merged PRs that still have that label. Dismiss removes the label, so the tab is the GitHub label, nothing else.
+
+Paused repos are not merged, as always.
+
 ## Waiting on another issue or PR
 
 A worker that cannot go on until other issues or PRs of the same repo are done posts one comment with a marker `<!-- orc:blocked-by #123 -->` for each one, then adds the `waiting-on` label. Only the newest such comment counts. Only comments by the worker's own login count. If the worker posts the comment but misses the label, the agent adds `waiting-on` and removes `needs-answer`. This happens only when the comment is newer than the start of the session, the last question and the end of the last wait. While the label is on, the dashboard lists the session under the session of its first open blocker (or under "Waiting on others" when that blocker has no session) and names its other open blockers, and it does not hold a work slot or count toward max sessions. When every blocker is merged, completed or closed, the agent tells the worker to continue and removes the label.

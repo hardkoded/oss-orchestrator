@@ -44,6 +44,8 @@ var forcedMoves = new Dictionary<string, int>();
 var herdrUnreadable = new Dictionary<string, DateTimeOffset>();
 // The last move to the cloud tried for a session whose message matched a switch text: what it said and when.
 var switchTried = new Dictionary<string, (int Hash, DateTimeOffset At)>();
+// Repo -> its PRs merged while the user slept and not dismissed. A failed read keeps the last answer.
+var sleptMerged = new Dictionary<string, IReadOnlyList<SleptPr>>();
 
 await log.WriteLineAsync($"orc agent started (dryRun={dryRun}, safety-net pass every {intervalSec}s, wakes on GitHub events, database = source of truth)");
 
@@ -126,6 +128,7 @@ while (true)
                 "to_local" => await ToLocalAsync(config, cmd.Repo, cmd.Issue),
                 "help_approve" or "help_decline" => HelpDesk.Decide(config, cmd, cmd.Type == "help_approve"),
                 "prioritize" or "unprioritize" => await PrioritizeAsync(config, cmd, dryRun, log),
+                "dismiss_slept" => await DismissSleptAsync(config, cmd, dryRun),
                 _ => Applier.Apply(config, cmd),
             };
             await log.WriteLineAsync($"command {cmd.Type}: {result}");
@@ -139,6 +142,7 @@ while (true)
         // resume the ones left without a live connection by an agent restart.
         await LaunchManagedAsync(config);
 
+        var sleeping = SleepSchedule.IsSleeping(config.Sleep, DateTime.Now);
         var issues = new Dictionary<string, IReadOnlyList<IssueInfo>>();
         var prs = new Dictionary<string, IReadOnlyList<PrInfo>>();
         var finished = new Dictionary<string, IReadOnlyDictionary<int, PrInfo>>();
@@ -150,10 +154,27 @@ while (true)
         var mergedLast24h = 0;
         foreach (var repo in config.Repos)
         {
+            // The user is awake again: the issues parked for the night go back to the queue, before the issues are read.
+            if (!sleeping)
+            {
+                try
+                {
+                    foreach (var number in await github.IssuesWithLabelAsync(repo.Folder, SleepSchedule.IssueLabel, CancellationToken.None))
+                    {
+                        if (dryRun) { await log.WriteLineAsync($"{DateTime.Now:T} dry run: would free {repo.Repo}#{number} parked for the night"); continue; }
+                        await IssueLabels.WakeAsync(repo.Folder, number, CancellationToken.None);
+                        await log.WriteLineAsync($"{DateTime.Now:T} freed {repo.Repo}#{number}, parked for the night");
+                    }
+                }
+                catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not free the issues of {repo.Repo} parked for the night: {e.Message}"); }
+            }
             // First, so the reads below see what was merged. A failure only leaves the PRs for a later pass.
             // A paused repo is left as it is.
-            try { if (!repo.Paused) await github.MergeReadyPrsAsync(repo.Folder, repo.Repo, dryRun, config.CopilotReview, log, CancellationToken.None); }
+            try { if (!repo.Paused) await github.MergeReadyPrsAsync(repo.Folder, repo.Repo, dryRun, config.CopilotReview, sleeping, log, CancellationToken.None); }
             catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not look for PRs to merge in {repo.Repo}: {e.Message}"); }
+            // After the merge, so a PR merged just now is listed. Not critical: a failed read keeps the last list.
+            try { sleptMerged[repo.Repo] = await github.SleptMergedAsync(repo.Folder, repo.Repo, CancellationToken.None); }
+            catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read the PRs of {repo.Repo} merged while sleeping: {e.Message}"); }
             // Not critical: a failed lookup only leaves this repo out of the closed-in-24h count.
             try { closedLast24h += await github.ClosedSinceAsync(repo.Folder, DateTimeOffset.UtcNow.AddHours(-24), CancellationToken.None); }
             catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not read closed issues of {repo.Repo}: {e.Message}"); }
@@ -376,6 +397,36 @@ while (true)
 
         // Cloud workers that ask for local help. Only a request in a comment by the workers' own account counts.
         if (workerLogins.Count > 0) await HelpAsync(config, shown, prs);
+
+        // The user cannot answer while asleep, so an issue that waits for an answer is parked and its session released until
+        // they wake (the pass above frees it then). Only a question read from the label in this pass counts.
+        if (sleeping)
+        {
+            var released = false;
+            for (var i = shown.Count - 1; i >= 0; i--)
+            {
+                var sess = shown[i];
+                if (sess.Status != "blocked" || !(needsAnswer.GetValueOrDefault(sess.Repo)?.Contains(sess.Issue) ?? false)) continue;
+                var home = config.Repos.First(r => r.Repo == sess.Repo);
+                if (dryRun)
+                {
+                    await log.WriteLineAsync($"{DateTime.Now:T} dry run: would park {sess.Repo}#{sess.Issue} for the night and release its session");
+                    continue;
+                }
+                try
+                {
+                    // Parked first: if that fails, the session keeps running and is tried again.
+                    await IssueLabels.MarkSleepingBlockedAsync(home.Folder, sess.Issue, CancellationToken.None);
+                    var result = await ReleaseAsync(config, new CommandDoc { Repo = sess.Repo, Issue = sess.Issue }, dryRun, orc, managed, log);
+                    await log.WriteLineAsync($"{DateTime.Now:T} {sess.Repo}#{sess.Issue} waits for an answer while the user sleeps: {result}");
+                    if (!result.StartsWith("released ", StringComparison.Ordinal)) continue;   // still tracked: tried again next pass
+                    shown.RemoveAt(i);
+                    released = true;
+                }
+                catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not park {sess.Repo}#{sess.Issue} for the night: {e.Message}"); }
+            }
+            if (released) await db.SaveConfigAsync(config);
+        }
 
         // A session that waits on a human frees its slot: it asked a question, or its PR is ready or still building (no
         // failed check, no conflict). The slot comes back when the answer arrives or the PR goes red or conflicts again, so the total
@@ -720,6 +771,8 @@ while (true)
                 };
             }).ToList(),
             ClosedLast24h = closedLast24h,
+            Sleeping = sleeping,
+            SleptMerged = config.Repos.SelectMany(r => sleptMerged.GetValueOrDefault(r.Repo) ?? []).ToList(),
             Issues = config.Repos.Select(r => new RepoIssues
             {
                 Repo = r.Repo,
@@ -1388,6 +1441,25 @@ static async Task<string> ReleaseAsync(ConfigDoc config, CommandDoc cmd, bool dr
         : tracked.Local ? "its local session is left for the user to manage"
         : "told its cloud session to stop";
     return $"released {repo.Repo} #{n}: {how}{stopped} and stopped tracking it; it is back in the queue";
+}
+
+// The user reviewed a PR merged while they slept: it loses its label, which is what lists it on the dashboard.
+async Task<string> DismissSleptAsync(ConfigDoc config, CommandDoc cmd, bool dryRun)
+{
+    var repo = config.Repos.FirstOrDefault(r => r.Repo == cmd.Repo);
+    if (repo is null) return $"unknown repo {cmd.Repo}";
+    if (cmd.Issue is not int n) return "missing PR number";
+    if (dryRun) return $"dry run: would dismiss {repo.Repo} PR #{n}";
+    try
+    {
+        await github.DismissSleptAsync(repo.Folder, n, CancellationToken.None);
+        return $"dismissed {repo.Repo} PR #{n}";
+    }
+    catch (Exception e)
+    {
+        await log.WriteLineAsync($"{DateTime.Now:T} could not dismiss {repo.Repo} PR #{n}: {e.Message}");
+        return $"could not dismiss {repo.Repo} PR #{n}: {e.Message}";
+    }
 }
 
 // Adds or removes the top-priority label on GitHub, the only record of the priority.

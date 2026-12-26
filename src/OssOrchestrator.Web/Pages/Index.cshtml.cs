@@ -119,6 +119,32 @@ public sealed class IndexModel(OrcDb db, IMemoryCache cache) : PageModel
         return RedirectToPage();
     }
 
+    /// <summary>Sets when the user sleeps: whether it is on, the days that are all sleep, and the night hours of the other days.</summary>
+    public async Task<IActionResult> OnPostSleepAsync(bool? enabled, int[]? days, int? start, int? end)
+    {
+        try
+        {
+            if (start is not (>= 0 and <= 23) || end is not (>= 0 and <= 23))
+            {
+                TempData["Message"] = "The sleeping hours must be between 0 and 23.";
+                return RedirectToPage();
+            }
+            var value = $"{(enabled ?? false).ToString().ToLowerInvariant()}|{string.Join(',', days ?? [])}|{start}|{end}";
+            var (command, error) = CommandFactory.Build("sleep_schedule", null, null, value, User.Identity?.Name);
+            if (command is null) TempData["Message"] = error;
+            else
+            {
+                await db.QueueAsync(command);
+                TempData["Message"] = $"Sent: {Activity.Describe(command)}.";
+            }
+        }
+        catch (Exception e)
+        {
+            TempData["Message"] = $"Could not save the sleeping schedule: {e.Message}";
+        }
+        return RedirectToPage();
+    }
+
     /// <summary>Creates, edits or deletes one local agent profile. Profiles live in the database; the agent reads them each pass.</summary>
     public async Task<IActionResult> OnPostAgentAsync(string? id, string? name, string? pwd, string? model, string? provider,
         string? effort, string? permission, string? repo, bool? enabled, string? delete, string? host, string? repofolder, int? maxlive, string? herdrspace)

@@ -4,7 +4,7 @@ namespace OssOrchestrator.Web.Data;
 public static class CommandFactory
 {
     private static readonly string[] Allowed =
-        ["pause", "resume", "pause_all", "resume_all", "auto", "ignore", "restore", "unblock", "block_session", "prioritize", "unprioritize", "refresh", "limit", "sessions", "conflict_messages", "copilot_review", "switch_texts", "release", "message", "to_cloud", "to_local", "help_approve", "help_decline"];
+        ["pause", "resume", "pause_all", "resume_all", "auto", "ignore", "restore", "unblock", "block_session", "prioritize", "unprioritize", "refresh", "limit", "sessions", "conflict_messages", "copilot_review", "switch_texts", "sleep_schedule", "dismiss_slept", "release", "message", "to_cloud", "to_local", "help_approve", "help_decline"];
 
     public static (CommandDoc? Command, string? Error) Build(string type, string? repo, int? issue, string? value, string? by)
     {
@@ -21,6 +21,11 @@ public static class CommandFactory
         {
             if ((value ?? "").Length > 10000) return (null, "The list of texts is too long.");
             parsed = value ?? "";
+        }
+        if (type == "sleep_schedule")
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.Length > 60) return (null, "The sleeping schedule is missing or too long.");
+            parsed = value;
         }
         if (type is "limit" or "sessions")
         {

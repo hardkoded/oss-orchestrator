@@ -32,6 +32,12 @@ public static class Applier
                 if (cmd.Value is not { ValueKind: JsonValueKind.String } texts) return "missing texts";
                 config.SwitchTexts = SwitchTexts.Parse(texts.GetString());
                 return $"{config.SwitchTexts.Count} text{(config.SwitchTexts.Count == 1 ? "" : "s")} switch a local session to the cloud";
+            case "sleep_schedule":
+                if (cmd.Value is not { ValueKind: JsonValueKind.String } schedule) return "missing schedule";
+                var (sleep, sleepError) = SleepSchedule.Parse(schedule.GetString());
+                if (sleep is null) return $"unknown schedule: {sleepError}";
+                config.Sleep = sleep;
+                return sleep.Enabled ? "sleeping schedule on" : "sleeping schedule off";
             case "sessions":
                 if (cmd.Value is { ValueKind: JsonValueKind.Number } s && s.TryGetInt32(out var max) && max is >= 1 and <= Planner.GlobalCap)
                 {

@@ -10,6 +10,7 @@
     var pauseWaits = Model.IsPending(null, null, "pause_all", "resume_all");
     var checkWaits = Model.IsPending(null, null, "refresh");
     var needsYou = board.Count(SessionGroup.NeedsAnswer) + board.Count(SessionGroup.ReadyToMerge);
+    var sleptCount = state?.SleptMerged.Count ?? 0;
 
     string Short(string repo) => repo[(repo.IndexOf('/') + 1)..];
     string Key(SessionStatus s) => $"{s.Repo}/{s.Issue}";
@@ -220,6 +221,7 @@
         <a href="#sessions" data-tab="sessions">Sessions @if (needsYou > 0) { <b class="badge" title="Sessions that need you">@needsYou</b> }</a>
         <a href="#backlog" data-tab="backlog">Backlog</a>
         <a href="#activity" data-tab="activity">Activity</a>
+        <a href="#slept" data-tab="slept">Slept @if (sleptCount > 0) { <b class="badge" title="PRs merged while you slept">@sleptCount</b> }</a>
         <a href="#history" data-tab="history">History</a>
         <a href="#repos" data-tab="repos">Repos</a>
         <a href="#agents" data-tab="agents">Agents</a>
@@ -290,6 +292,30 @@
                     <span class="sub">One text per line. A local agent whose last message contains one (any case) is moved to the cloud.</span>
                     <textarea name="texts" rows="3" maxlength="10000" aria-label="Texts that switch a local agent to the cloud" disabled="@textsWaits">@string.Join("\n", config.SwitchTexts)</textarea>
                     <button type="submit" disabled="@textsWaits">@(textsWaits ? "Waiting for the agent" : "Save texts")</button>
+                </form>
+            }
+            @if (config is not null)
+            {
+                var sleepWaits = Model.IsPending(null, null, "sleep_schedule");
+                var sleep = config.Sleep;
+                string[] dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+                <form method="post" asp-page-handler="Sleep" class="repo">
+                    <b>Sleeping @if (state?.Sleeping == true) { <span class="chip">now</span> }</b>
+                    <span class="sub">While you sleep, issues waiting for an answer are parked and PRs that pass their checks are merged (review them in the Slept tab). Times are the agent machine's.</span>
+                    <label><input type="checkbox" name="enabled" value="true" checked="@sleep.Enabled" disabled="@sleepWaits" /> On</label>
+                    <span class="sub">All day on</span>
+                    <span>
+                        @for (var d = 0; d < 7; d++)
+                        {
+                            <label><input type="checkbox" name="days" value="@d" checked="@sleep.AllDayDays.Contains(d)" disabled="@sleepWaits" /> @dayNames[d]</label>
+                        }
+                    </span>
+                    <span class="sub">Other days, from hour and until hour (0-23)</span>
+                    <span>
+                        <input name="start" type="number" min="0" max="23" value="@sleep.NightStart" aria-label="Sleep starts at hour" disabled="@sleepWaits" />
+                        <input name="end" type="number" min="0" max="23" value="@sleep.NightEnd" aria-label="Sleep ends at hour" disabled="@sleepWaits" />
+                    </span>
+                    <button type="submit" disabled="@sleepWaits">@(sleepWaits ? "Waiting for the agent" : "Save schedule")</button>
                 </form>
             }
             @if (state?.McpUrl is { } mcp)
@@ -481,6 +507,29 @@
                                 @if (problem is not null) { <span class="error">@problem</span> }
                             </span>
                             <span class="chip @(!c.Processed || problem is not null ? "warn" : "")">@(!c.Processed ? "Waiting for the agent" : problem is not null ? "Not done" : Activity.Queued(c) ? "Queued" : "✓ Done")</span>
+                        </li>
+                    }
+                </ul>
+            </div>
+            <div class="pane" data-pane="slept">
+                @if (state?.Sleeping == true) { <p class="banner">Sleeping now: PRs that pass their checks are merged, and questions wait.</p> }
+                @if (sleptCount == 0)
+                {
+                    <p class="empty">Nothing merged while you slept, or you reviewed it all.</p>
+                }
+                <ul class="rows">
+                    @foreach (var p in state?.SleptMerged ?? [])
+                    {
+                        <li class="row event">
+                            <span class="pick">
+                                <a class="title" href="@p.Url" target="_blank" rel="noopener">@Short(p.Repo) #@p.Number @p.Title</a>
+                                @if (p.MergedAt is { } mergedAt)
+                                {
+                                    <span class="meta">merged <time data-local datetime="@mergedAt.ToString("O")">@mergedAt.UtcDateTime.ToString("MM-dd HH:mm") UTC</time></span>
+                                }
+                            </span>
+                            @{ var dismissing = Model.IsPending(p.Repo, p.Number, "dismiss_slept"); }
+                            <button form="act" name="cmd" value="dismiss_slept|@p.Repo|@p.Number|" disabled="@dismissing">@(dismissing ? "Waiting for the agent" : "Dismiss")</button>
                         </li>
                     }
                 </ul>

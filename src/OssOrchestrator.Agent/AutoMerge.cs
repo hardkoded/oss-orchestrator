@@ -5,6 +5,8 @@ namespace OssOrchestrator.Agent;
 /// <summary>
 /// Which PRs the agent loop squash-merges. A worker decides whether the user has to merge; when not, it adds the
 /// <see cref="Label"/> label and comments the marker with the commit it judged. Everything else is checked here.
+/// While the user sleeps, every PR of theirs that passes the checks below is merged, marked ready or not: the
+/// label and the marker do not apply then, and a person writing after the last commit (not after a marker) holds the PR.
 /// </summary>
 public static class AutoMerge
 {
@@ -27,7 +29,7 @@ public static class AutoMerge
               comments(last: 100) { nodes { body createdAt author { login __typename } } }
               reviews(last: 100) { nodes { submittedAt commit { oid } author { login __typename } } }
               reviewThreads(first: 100) { totalCount nodes { isResolved } }
-              commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) {
+              commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: 100) {
                 totalCount nodes { ... on CheckRun { status conclusion } ... on StatusContext { state } } } } } } }
             }
           }
@@ -35,7 +37,7 @@ public static class AutoMerge
         """;
 
     /// <summary>Why the PR of a <see cref="Query"/> answer is not merged, or null and the commit to merge.</summary>
-    public static (string? Reason, string Head) Refusal(JsonElement answer, bool requireCopilotReview = false)
+    public static (string? Reason, string Head) Refusal(JsonElement answer, bool requireCopilotReview = false, bool sleeping = false)
     {
         var data = answer.GetProperty("data");
         var viewer = data.GetProperty("viewer").GetProperty("login").GetString();
@@ -45,29 +47,44 @@ public static class AutoMerge
         (string?, string) No(string reason) => (reason, head);
 
         if (Login(pr) != viewer) return No("someone else opened it");
-        if (!Nodes(pr, "labels").Any(l => Text(l, "name") == Label)) return No($"it has no {Label} label");
+        if (!sleeping && !Nodes(pr, "labels").Any(l => Text(l, "name") == Label)) return No($"it has no {Label} label");
         if (pr.GetProperty("isDraft").GetBoolean()) return No("it is a draft");
         if (pr.GetProperty("isCrossRepository").GetBoolean()) return No("it comes from a fork");
         if (Text(pr, "baseRefName") != Text(repo.GetProperty("defaultBranchRef"), "name")) return No("it does not target the default branch");
         if (Text(pr, "mergeable") != "MERGEABLE") return No($"GitHub says {Text(pr, "mergeable")} to mergeable");
         if (Text(pr, "reviewDecision") == "CHANGES_REQUESTED") return No("changes were requested");
 
-        // Only the newest marker of the viewer counts: anyone can write a comment.
-        var marked = Nodes(pr, "comments")
-            .Where(c => Login(c) == viewer)
-            .Select(c => (Match: Marker.Match(Text(c, "body") ?? ""), At: c.GetProperty("createdAt").GetDateTimeOffset()))
-            .Where(c => c.Match.Success)
-            .OrderBy(c => c.At)
-            .LastOrDefault();
-        if (marked.Match is null) return No("no comment says which commit is ready");
-        if (marked.Match.Groups[1].Value != head) return No("it changed after it was marked ready");
+        if (!sleeping)
+        {
+            // Only the newest marker of the viewer counts: anyone can write a comment.
+            var marked = Nodes(pr, "comments")
+                .Where(c => Login(c) == viewer)
+                .Select(c => (Match: Marker.Match(Text(c, "body") ?? ""), At: c.GetProperty("createdAt").GetDateTimeOffset()))
+                .Where(c => c.Match.Success)
+                .OrderBy(c => c.At)
+                .LastOrDefault();
+            if (marked.Match is null) return No("no comment says which commit is ready");
+            if (marked.Match.Groups[1].Value != head) return No("it changed after it was marked ready");
 
-        var spoke = Nodes(pr, "comments").Select(c => (Item: c, Stamp: "createdAt"))
-            .Concat(Nodes(pr, "reviews").Select(r => (Item: r, Stamp: "submittedAt")))
-            .Any(x => Login(x.Item) is { } login && login != viewer
-                && Text(x.Item.GetProperty("author"), "__typename") != "Bot"
-                && x.Item.GetProperty(x.Stamp).TryGetDateTimeOffset(out var at) && at > marked.At);
-        if (spoke) return No("a person wrote on it after it was marked ready");
+            var spoke = Nodes(pr, "comments").Select(c => (Item: c, Stamp: "createdAt"))
+                .Concat(Nodes(pr, "reviews").Select(r => (Item: r, Stamp: "submittedAt")))
+                .Any(x => Login(x.Item) is { } login && login != viewer
+                    && Text(x.Item.GetProperty("author"), "__typename") != "Bot"
+                    && x.Item.GetProperty(x.Stamp).TryGetDateTimeOffset(out var at) && at > marked.At);
+            if (spoke) return No("a person wrote on it after it was marked ready");
+        }
+
+        if (sleeping)
+        {
+            var committed = Nodes(pr, "commits").Select(n => n.GetProperty("commit")).FirstOrDefault() is { ValueKind: JsonValueKind.Object } c0
+                && c0.TryGetProperty("committedDate", out var d) && d.TryGetDateTimeOffset(out var when) ? when : (DateTimeOffset?)null;
+            var said = committed is { } since && Nodes(pr, "comments").Select(c => (Item: c, Stamp: "createdAt"))
+                .Concat(Nodes(pr, "reviews").Select(r => (Item: r, Stamp: "submittedAt")))
+                .Any(x => Login(x.Item) is { } login && login != viewer
+                    && Text(x.Item.GetProperty("author"), "__typename") != "Bot"
+                    && x.Item.GetProperty(x.Stamp).TryGetDateTimeOffset(out var at) && at > since);
+            if (said) return No("a person wrote on it after its last commit");
+        }
 
         // Copilot reviews a minute or two after a push; until it has, its threads do not exist yet. A setting
         // on the dashboard, on by default; turn it off where Copilot does not review every push, or no PR gets past this.

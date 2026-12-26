@@ -89,6 +89,21 @@ public static class IssueLabels
         await EditAsync(folder, issue, "--add-label", TopPriority, ct);
     }
 
+    /// <summary>Parks an issue whose question waits while the user sleeps: blocked, so nothing takes it, and sleeping-blocked, so the agent knows to free it. Blocked goes last, so a failure never leaves a parked issue that nothing frees.</summary>
+    public static async Task MarkSleepingBlockedAsync(string folder, int issue, CancellationToken ct)
+    {
+        await RunAsync(folder, ct, "label", "create", SleepSchedule.IssueLabel);   // fails when the label is already there
+        await EditAsync(folder, issue, "--add-label", SleepSchedule.IssueLabel, ct);
+        await MarkBlockedAsync(folder, issue, ct);
+    }
+
+    /// <summary>Frees an issue parked for the night.</summary>
+    public static async Task WakeAsync(string folder, int issue, CancellationToken ct)
+    {
+        await RemoveBlockedAsync(folder, issue, ct);
+        await EditAsync(folder, issue, "--remove-label", SleepSchedule.IssueLabel, ct);
+    }
+
     /// <summary>Removes the top-priority label, so the issue waits its turn again.</summary>
     public static Task RemoveTopPriorityAsync(string folder, int issue, CancellationToken ct) =>
         EditAsync(folder, issue, "--remove-label", TopPriority, ct);

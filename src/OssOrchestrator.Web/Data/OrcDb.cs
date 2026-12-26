@@ -29,6 +29,8 @@ public sealed class ConfigDoc
     public bool CopilotReview { get; set; } = true;
     /// <summary>A local session whose last message contains one of these texts is moved to the cloud. One list for all agents.</summary>
     public List<string> SwitchTexts { get; set; } = ["The reply reached the output limit"];
+    /// <summary>When the user sleeps. Mirrored in the agent project (SleepDoc).</summary>
+    public SleepDoc Sleep { get; set; } = new();
     public List<RepoDoc> Repos { get; set; } = [];
 }
 
@@ -61,6 +63,30 @@ public sealed class StateDoc
     public string? McpUrl { get; set; }
     /// <summary>Issues closed in the last 24 hours, across all repos.</summary>
     public int ClosedLast24h { get; set; }
+    /// <summary>True while the sleeping schedule applies, as of the last pass.</summary>
+    public bool Sleeping { get; set; }
+    /// <summary>PRs merged while the user slept that they have not dismissed yet.</summary>
+    public List<SleptPr> SleptMerged { get; set; } = [];
+}
+
+/// <summary>The hours the user sleeps. Mirrored in the agent project (SleepDoc).</summary>
+public sealed class SleepDoc
+{
+    public bool Enabled { get; set; }
+    /// <summary>Days of the week (0 is Sunday) that count as sleeping all day.</summary>
+    public List<int> AllDayDays { get; set; } = [6, 0];
+    public int NightStart { get; set; } = 18;
+    public int NightEnd { get; set; } = 6;
+}
+
+/// <summary>A PR the agent merged while the user slept. Mirrored in the agent project.</summary>
+public sealed class SleptPr
+{
+    public string Repo { get; set; } = "";
+    public int Number { get; set; }
+    public string Title { get; set; } = "";
+    public string Url { get; set; } = "";
+    public DateTimeOffset? MergedAt { get; set; }
 }
 
 public sealed class RepoStatus
