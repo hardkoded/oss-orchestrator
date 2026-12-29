@@ -46,6 +46,25 @@ public class HerdrTabsTests
     }
 
     [Fact]
+    public void A_space_on_another_machine_is_found_by_machine_slash_name_or_by_id()
+    {
+        const string ls = """{"spaces":[{"id":"sp1","name":"OSS","machine":null},{"id":"winbox-wsl/sp2","name":"OSS","machine":"winbox-wsl"}]}""";
+        Assert.Equal("sp1", HerdrTabs.FindSpace(ls, "OSS"));
+        Assert.Equal("winbox-wsl/sp2", HerdrTabs.FindSpace(ls, "winbox-wsl/oss"));
+        Assert.Equal("winbox-wsl/sp2", HerdrTabs.FindSpace(ls, "winbox-wsl/sp2"));
+        Assert.Null(HerdrTabs.FindSpace(ls, "other/OSS"));
+    }
+
+    [Fact]
+    public void A_bare_name_prefers_the_local_space_whatever_the_order_and_falls_back_to_another_machine()
+    {
+        const string both = """{"spaces":[{"id":"winbox-wsl/sp2","name":"OSS","machine":"winbox-wsl"},{"id":"sp1","name":"OSS","machine":null}]}""";
+        Assert.Equal("sp1", HerdrTabs.FindSpace(both, "OSS"));
+        const string remoteOnly = """{"spaces":[{"id":"winbox-wsl/sp2","name":"OSS","machine":"winbox-wsl"}]}""";
+        Assert.Equal("winbox-wsl/sp2", HerdrTabs.FindSpace(remoteOnly, "oss"));
+    }
+
+    [Fact]
     public void The_tab_id_is_read_from_the_reply_and_a_reply_without_one_is_no_error()
     {
         Assert.Equal("tb1", HerdrTabs.TabIdOf("""{"tab":"tb1","terminal":"t9"}"""));

@@ -41,16 +41,28 @@ public static class HerdrTabs
     /// <summary>The arguments of <c>herdr-app do tab.close</c>. Pure.</summary>
     public static string[] TabCloseArgs(string tabId) => ["do", "tab.close", "--id", tabId, "--confirmed", "true"];
 
-    /// <summary>The id of the space with this name (case-insensitive) in the output of <c>herdr-app ls</c>, or null. Pure.</summary>
+    /// <summary>The id of the space with this name (case-insensitive) in the output of <c>herdr-app ls</c>, or null. Two spaces can share a
+    /// name when they live on different machines: "machine/name" (for example "winbox-wsl/OSS") picks the one on that machine, and a
+    /// space's own id picks it exactly. A bare name prefers the space on this computer. Pure.</summary>
     public static string? FindSpace(string lsJson, string name)
     {
         using var doc = JsonDocument.Parse(lsJson);
         if (!doc.RootElement.TryGetProperty("spaces", out var spaces) || spaces.ValueKind != JsonValueKind.Array) return null;
+        var wanted = name.Trim();
+        string? remoteByName = null;
         foreach (var space in spaces.EnumerateArray())
-            if (space.TryGetProperty("name", out var n) && string.Equals(n.GetString(), name.Trim(), StringComparison.OrdinalIgnoreCase)
-                && space.TryGetProperty("id", out var id))
-                return id.GetString();
-        return null;
+        {
+            if (!space.TryGetProperty("id", out var id) || id.GetString() is not { } spaceId) continue;
+            var spaceName = space.TryGetProperty("name", out var n) ? n.GetString()?.Trim() : null;
+            var machine = space.TryGetProperty("machine", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+            if (string.Equals(spaceId, wanted, StringComparison.Ordinal)) return spaceId;
+            if (spaceName is not null && machine is not null && string.Equals($"{machine}/{spaceName}", wanted, StringComparison.OrdinalIgnoreCase)) return spaceId;
+            if (spaceName is null || !string.Equals(spaceName, wanted, StringComparison.OrdinalIgnoreCase)) continue;
+            // A bare name picks the space on this computer; one on another machine only when no local space has the name.
+            if (machine is null) return spaceId;
+            remoteByName ??= spaceId;
+        }
+        return remoteByName;
     }
 
     /// <summary>The id of the tab a <c>tab.new</c> reply names, or null when it names none. Pure.</summary>

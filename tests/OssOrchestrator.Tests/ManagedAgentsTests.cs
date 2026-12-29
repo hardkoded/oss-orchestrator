@@ -70,9 +70,46 @@ public class ManagedAgentsTests
             Directory.CreateDirectory(Path.Combine(home, "Code"));
             Assert.Equal(Path.Combine(home, "Code", "hardkoded", "e2e-dotnet"),
                 RepoPaths.Normalize(@"C:\Source\hardkoded\e2e-dotnet", home));
-            Assert.Equal("/Users/me/Code/hardkoded/e2e-dotnet",
-                RepoPaths.Normalize("/Users/me/Code/hardkoded/e2e-dotnet", home));
         }
+        finally { Directory.Delete(home, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData("/Users/me/Code/hardkoded/e2e-dotnet", "hardkoded/e2e-dotnet")]
+    [InlineData("/home/me/Code/hardkoded/e2e-dotnet", "hardkoded/e2e-dotnet")]
+    [InlineData("/Users/me/Code", "")]
+    public void Another_users_code_folder_becomes_this_users_code_folder(string stored, string tail)
+    {
+        var home = Directory.CreateTempSubdirectory("orc-home-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(home, "Code"));
+            var expected = tail.Length == 0 ? Path.Combine(home, "Code") : Path.Combine(home, "Code", tail);
+            Assert.Equal(expected, RepoPaths.Normalize(stored, home));
+        }
+        finally { Directory.Delete(home, recursive: true); }
+    }
+
+    [Fact]
+    public void A_path_under_this_users_code_folder_or_outside_any_code_folder_stays()
+    {
+        var home = Directory.CreateTempSubdirectory("orc-home-").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(home, "Code"));
+            var own = Path.Combine(home, "Code", "a");
+            Assert.Equal(own, RepoPaths.Normalize(own, home));
+            Assert.Equal("/Users/me/Documents/a", RepoPaths.Normalize("/Users/me/Documents/a", home));
+            Assert.Equal("/Users/me/Codex/a", RepoPaths.Normalize("/Users/me/Codex/a", home));
+        }
+        finally { Directory.Delete(home, recursive: true); }
+    }
+
+    [Fact]
+    public void Another_users_code_folder_stays_when_no_code_folder_exists_here()
+    {
+        var home = Directory.CreateTempSubdirectory("orc-home-").FullName;
+        try { Assert.Equal("/Users/me/Code/a", RepoPaths.Normalize("/Users/me/Code/a", home)); }
         finally { Directory.Delete(home, recursive: true); }
     }
 
