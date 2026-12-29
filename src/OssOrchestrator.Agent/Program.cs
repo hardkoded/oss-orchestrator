@@ -819,7 +819,7 @@ while (true)
     wakeEvents = await WaitForNextPassAsync(db, feed, orc, intervalSec, woke, profileVersions, log);
 }
 
-// Starts the managed local agents: resumes the ones an agent restart left without a live fx session, launches
+// Starts the managed local agents: resumes the ones an agent restart left without a live ACP session, launches
 // sessions until each enabled profile runs its live-session limit (1 by default), and forgets sessions whose
 // profile was deleted or disabled while dead. Lowering a profile's limit starts nothing new; running sessions
 // keep working until they end.
@@ -925,6 +925,11 @@ async Task LaunchManagedAsync(ConfigDoc config)
 async Task FillHerdrTabsAsync(AgentProfileDoc profile, RepoDoc repo)
 {
     if (!profile.Enabled || repo.Paused) return;
+    if (AgentBackend.IsOpenCode(profile))
+    {
+        await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: a Herdr space runs fx, not opencode; not opening tabs");
+        return;
+    }
     // The dashboard refuses the combination; a document written another way must not open a local tab on a remote worktree.
     if (!string.IsNullOrWhiteSpace(profile.Host))
     {

@@ -168,6 +168,7 @@ public static class HerdrTabs
     /// </summary>
     public static async Task<(bool Ok, string TabOrError, string Terminal)> OpenAsync(AgentProfileDoc profile, string repo, int issue, string worktree, string task, CancellationToken ct)
     {
+        if (AgentBackend.IsOpenCode(profile)) return (false, "Herdr tabs run fx only, not opencode", "");
         try
         {
             var (lsCode, lsOut, lsErr) = await RunAsync(["ls"], ct);

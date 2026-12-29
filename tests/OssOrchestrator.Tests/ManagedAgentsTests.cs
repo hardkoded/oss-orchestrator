@@ -23,6 +23,23 @@ public class ManagedAgentsTests
     }
 
     [Fact]
+    public void An_opencode_profile_defaults_to_the_free_deepseek_model_and_launches_acp_only()
+    {
+        var profile = new AgentProfileDoc { Agent = "opencode" };
+        Assert.True(AgentBackend.IsOpenCode(profile));
+        Assert.Equal("opencode", AgentBackend.Name(profile));
+        Assert.Equal("opencode/deepseek-v4.1-flash-free", AgentBackend.OpenCodeModel(profile));
+        Assert.Equal(["acp"], AgentBackend.Args(profile));
+
+        profile.Model = " opencode/other ";
+        Assert.Equal("opencode/other", AgentBackend.OpenCodeModel(profile));
+
+        var fx = new AgentProfileDoc { Model = "m", Provider = "p", Effort = "high", PermissionMode = "auto" };
+        Assert.False(AgentBackend.IsOpenCode(fx));
+        Assert.Equal(["acp", "--model", "m", "--provider", "p", "--effort", "high", "--permission-mode", "auto"], AgentBackend.Args(fx));
+    }
+
+    [Fact]
     public void A_profile_is_full_at_its_live_session_limit()
     {
         var profile = new AgentProfileDoc { Id = "p", MaxLiveSessions = 2 };

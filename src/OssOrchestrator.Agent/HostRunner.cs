@@ -89,15 +89,19 @@ public sealed class HostTarget(string? host, string repoFolder)
     /// <summary>Checks, before anything is claimed, that a remote host can run the session: fx on its PATH
     /// (the installer puts it in ~/.local/bin, which a plain ssh shell does not have), the worktree folder
     /// present, and the repo folder a git clone. A local target always passes, as the old paths did.</summary>
-    public async Task<(bool Ok, string Error)> PreflightAsync(string pwd, CancellationToken ct)
+    public Task<(bool Ok, string Error)> PreflightAsync(string pwd, CancellationToken ct) => PreflightAsync(pwd, "fx", ct);
+
+    /// <summary>Like <see cref="PreflightAsync(string, CancellationToken)"/> for the chosen ACP agent: fx is
+    /// installed in ~/.local/bin and opencode in ~/.opencode/bin, neither on a plain ssh shell's PATH.</summary>
+    public async Task<(bool Ok, string Error)> PreflightAsync(string pwd, string program, CancellationToken ct)
     {
         if (!IsRemote) return (true, "");
-        var script = $"export PATH=\"$HOME/.local/bin:$PATH\"; command -v fx >/dev/null && test -d {Quote(pwd)} && cd {Quote(RepoFolder)} && git rev-parse --git-dir >/dev/null";
+        var script = $"export PATH=\"$HOME/.opencode/bin:$HOME/.local/bin:$PATH\"; command -v {program} >/dev/null && test -d {Quote(pwd)} && cd {Quote(RepoFolder)} && git rev-parse --git-dir >/dev/null";
         var (exit, _, stderr) = await RunAsync(null, "bash", ["-lc", script], ct);
         if (exit == 0) return (true, "");
         var detail = stderr.Trim();
         return (false, exit == 255
             ? $"host {Host} is unreachable (is it awake and is the ssh alias set up?)"
-            : $"the host {Host} cannot run a session yet (fx on PATH, working folder {pwd}, repo folder {RepoFolder})" + (detail.Length == 0 ? "" : $": {detail}"));
+            : $"the host {Host} cannot run a session yet ({program} on PATH, working folder {pwd}, repo folder {RepoFolder})" + (detail.Length == 0 ? "" : $": {detail}"));
     }
 }

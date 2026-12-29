@@ -78,6 +78,7 @@
 
     async Task AgentFields(AgentProfileDoc? p)
     {
+        var chosenAgent = string.Equals(p?.Agent?.Trim(), "opencode", StringComparison.OrdinalIgnoreCase) ? "opencode" : "fx";
         <label>Name <input name="name" required maxlength="60" value="@p?.Name" placeholder="fx worker" /></label>
         <label>Working folder (worktrees go here) <input name="pwd" required value="@p?.Pwd" placeholder="/Users/you/worktrees" /></label>
         <label>Host (SSH destination; blank = this machine) <input name="host" value="@p?.Host" placeholder="winbox-wsl" /></label>
@@ -90,10 +91,18 @@
                 }
             </select>
         </label>
-        <label>Model <input name="model" value="@p?.Model" placeholder="fx default" /></label>
-        <label>Provider <input name="provider" value="@p?.Provider" placeholder="optional" /></label>
-        <label>Effort <input name="effort" value="@p?.Effort" placeholder="optional" /></label>
-        <label>Permission mode
+        <label>Agent
+            <select name="agent">
+                @foreach (var agent in new[] { "fx", "opencode" })
+                {
+                    <option value="@agent" selected="@(chosenAgent == agent)">@agent</option>
+                }
+            </select>
+        </label>
+        <label>Model <input name="model" value="@p?.Model" placeholder="fx default; opencode: opencode/deepseek-v4.1-flash-free" /></label>
+        <label>Provider (fx only) <input name="provider" value="@p?.Provider" placeholder="optional" /></label>
+        <label>Effort <input name="effort" value="@p?.Effort" placeholder="fx: optional; opencode: low, high, max or default" /></label>
+        <label>Permission mode (fx only)
             <select name="permission">
                 @foreach (var mode in new[] { "ask", "auto", "full-access" })
                 {
@@ -592,7 +601,7 @@
             </div>
 
             <div class="pane" data-pane="agents">
-                <p class="sub">Local agents the orchestrator runs itself with fx over ACP. An enabled agent runs up to its live-session count of sessions at once (1 by default, at most 10): each claims the next free issue of its repo and works in its own worktree under the working folder, removed when the session ends. Lowering the count starts nothing new — running sessions keep working until they end. Pause the repo to stop it claiming; turn it off here to stop future sessions. Set a host — an SSH destination from the agent machine's ~/.ssh/config — to run the agent on another machine; the repo must be cloned there at the repo folder, with fx signed in.</p>
+                <p class="sub">Local agents the orchestrator runs itself over ACP with fx or opencode. An enabled agent runs up to its live-session count of sessions at once (1 by default, at most 10): each claims the next free issue of its repo and works in its own worktree under the working folder, removed when the session ends. Lowering the count starts nothing new — running sessions keep working until they end. Pause the repo to stop it claiming; turn it off here to stop future sessions. An opencode profile uses a provider/model id such as <code>opencode/deepseek-v4.1-flash-free</code> (blank uses that model); provider and permission mode apply to fx only, and Herdr tabs run fx only. Set a host — an SSH destination from the agent machine's ~/.ssh/config — to run the agent on another machine; the repo must be cloned there at the repo folder, with fx or opencode installed and signed in.</p>
                 @if (!string.IsNullOrEmpty(Model.ProfilesError)) { <p class="banner bad">@Model.ProfilesError</p> }
                 <form method="post" asp-page-handler="Agent" class="agentform">
                     <h3>New local agent</h3>
@@ -602,9 +611,11 @@
                 @foreach (var p in Model.Profiles)
                 {
                     var running = board.All.Where(n => n.Session.ProfileId == p.Id).ToList();
+                    var agent = string.Equals(p.Agent?.Trim(), "opencode", StringComparison.OrdinalIgnoreCase) ? "opencode" : "fx";
+                    var model = p.Model ?? (agent == "opencode" ? AgentProfileDoc.OpenCodeDefaultModel : "fx default model");
                     <article class="card agentcard">
                         <h3>@p.Name <span class="chip">@(p.Enabled ? "on" : "off")</span></h3>
-                        <p class="sub">@Short(p.Repo) · worktrees in <code>@p.Pwd</code> · @(p.Model ?? "fx default model") · @p.PermissionMode · up to @(p.MaxLiveSessions is > 0 ? p.MaxLiveSessions : 1) live @(p.MaxLiveSessions == 1 ? "session" : "sessions")</p>
+                        <p class="sub">@agent · @Short(p.Repo) · worktrees in <code>@p.Pwd</code> · @(model)@(agent == "opencode" ? "" : $" · {p.PermissionMode}") · up to @(p.MaxLiveSessions is > 0 ? p.MaxLiveSessions : 1) live @(p.MaxLiveSessions == 1 ? "session" : "sessions")</p>
                         @if (running.Count > 0)
                         {
                             <p class="sub">@running.Count of @(p.MaxLiveSessions is > 0 ? p.MaxLiveSessions : 1) live: @foreach (var n in running) { <a href="#sessions/@Key(n.Session)">#@n.Session.Issue @n.Session.Title</a> <text>·</text> }</p>
@@ -642,7 +653,7 @@
                     @if (s.Local) { <p class="chip">local agent</p> }
                     @if (s.LocalQueued) { <p class="chip">queued for local: waits for a free slot</p> }
                     @if (s.LocalMoveError is not null) { <p class="chip warn">@s.LocalMoveError</p> }
-                    @if (s.Managed) { <p class="chip">managed · fx ACP</p> }
+                    @if (s.Managed) { <p class="chip">managed · ACP</p> }
                     @if (s.Herdr) { <p class="chip">fx tab in Herdr</p> }
                     @if (!string.IsNullOrWhiteSpace(s.Host)) { <p class="chip">@s.Host</p> }
                     @if (s.Worktree is not null) { <p class="sub">Worktree <code>@s.Worktree</code></p> }

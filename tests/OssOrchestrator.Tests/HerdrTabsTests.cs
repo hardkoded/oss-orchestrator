@@ -31,6 +31,16 @@ public class HerdrTabsTests
     }
 
     [Fact]
+    public async Task Herdr_tabs_are_fx_only_not_opencode()
+    {
+        var profile = Profile();
+        profile.Agent = "opencode";
+        var (ok, error, _) = await HerdrTabs.OpenAsync(profile, "o/a", 7, "/w/a-7", "do it", CancellationToken.None);
+        Assert.False(ok);
+        Assert.Contains("fx only", error);
+    }
+
+    [Fact]
     public void The_tab_opens_unfocused_in_the_space_with_the_worker_prompt()
     {
         var args = HerdrTabs.TabNewArgs("sp1", "a#7", "/w/a-7", ["fx"], "do it");

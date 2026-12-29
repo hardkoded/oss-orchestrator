@@ -11,13 +11,15 @@ public sealed class AcpException(string message, int code = 0) : Exception(messa
 }
 
 /// <summary>
-/// A minimal Agent Client Protocol client over stdio (newline-delimited JSON-RPC), as fx speaks it
-/// (see https://fx.sh/docs/using-fx/acp). One connection runs one session and one prompt at a time:
-/// a message sent while a turn runs goes as a steering prompt when the agent supports it, else it
-/// waits for the turn to end. Notifications arrive through the callback given at construction.
+/// A minimal Agent Client Protocol client over stdio (newline-delimited JSON-RPC), as fx and opencode speak it.
+/// One connection runs one session and one prompt at a time: a message sent while a turn runs goes as steering
+/// when the agent supports it, else it waits for the turn to end. Notifications arrive through the callback given
+/// at construction.
 /// </summary>
 public sealed class AcpClient : IAsyncDisposable
 {
+    private enum SteeringProtocol { None, Fx, OpenCode }
+
     private readonly StreamReader _reader;
     private readonly StreamWriter _writer;
     private readonly Action<JsonElement>? _onUpdate;
@@ -31,9 +33,10 @@ public sealed class AcpClient : IAsyncDisposable
     private Task? _active;
     private Task? _pump;
     private bool _closed;
+    private SteeringProtocol _steeringProtocol;
 
     public string? SessionId { get; private set; }
-    public bool SupportsSteering { get; private set; }
+    public bool SupportsSteering => _steeringProtocol != SteeringProtocol.None;
 
     public AcpClient(StreamReader reader, StreamWriter writer, Action<JsonElement>? onUpdate = null,
         Action<string>? onError = null, Action? onTurnEnd = null, Process? process = null)
@@ -47,36 +50,50 @@ public sealed class AcpClient : IAsyncDisposable
         _ = Task.Run(ReadLoopAsync);
     }
 
-    /// <summary>Starts an ACP agent process (fx acp) with its working directory in the session's worktree.</summary>
+    /// <summary>Starts an ACP agent process (fx acp or opencode acp) with its working directory in the session's worktree.</summary>
     public static AcpClient Start(string command, IReadOnlyList<string> args, string cwd, Action<JsonElement>? onUpdate,
-        Action<string>? onError, Action? onTurnEnd) =>
-        StartProcess(command, args, cwd, "fx", onUpdate, onError, onTurnEnd);
+        Action<string>? onError, Action? onTurnEnd, string errorPrefix = "fx") =>
+        StartProcess(command, args, cwd, errorPrefix, onUpdate, onError, onTurnEnd);
 
-    /// <summary>Starts fx acp on a remote POSIX host over ssh, in the session's worktree there. With a forward
+    /// <summary>Starts an ACP agent on a remote POSIX host over ssh, in the session's worktree there. With a forward
     /// spec (127.0.0.1:remote:127.0.0.1:local) the same connection carries the orc MCP server back to the
-    /// remote loopback, so the remote fx reaches it at 127.0.0.1:remote. Killing the local ssh ends the
-    /// remote fx's stdin, and with it the session.</summary>
-    public static AcpClient StartSsh(string sshCommand, string host, IReadOnlyList<string> fxArgs, string worktree, string? forwardSpec,
+    /// remote loopback, so the remote agent reaches it at 127.0.0.1:remote. Killing the local ssh ends the
+    /// remote agent's stdin, and with it the session.</summary>
+    public static AcpClient StartSsh(string sshCommand, string host, IReadOnlyList<string> args, string worktree, string? forwardSpec,
         Action<JsonElement>? onUpdate, Action<string>? onError, Action? onTurnEnd) =>
-        StartProcess(sshCommand, SshArgs(host, fxArgs, worktree, forwardSpec),
+        StartSsh(sshCommand, host, "fx", args, worktree, forwardSpec, onUpdate, onError, onTurnEnd);
+
+    public static AcpClient StartSsh(string sshCommand, string host, string executable, IReadOnlyList<string> args, string worktree, string? forwardSpec,
+        Action<JsonElement>? onUpdate, Action<string>? onError, Action? onTurnEnd) =>
+        StartProcess(sshCommand, SshArgs(host, executable, args, worktree, forwardSpec),
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ssh", onUpdate, onError, onTurnEnd);
 
-    /// <summary>The ssh arguments that run fx acp in a worktree on a POSIX host. BatchMode fails fast instead
+    /// <summary>The ssh arguments that run an ACP agent in a worktree on a POSIX host. BatchMode fails fast instead
     /// of hanging on a password prompt; ExitOnForwardFailure makes a busy forwarded port fail the launch
     /// rather than strand the worker without its tools. Pure.</summary>
-    public static IReadOnlyList<string> SshArgs(string host, IReadOnlyList<string> fxArgs, string worktree, string? forwardSpec)
+    public static IReadOnlyList<string> SshArgs(string host, IReadOnlyList<string> fxArgs, string worktree, string? forwardSpec) =>
+        SshArgs(host, "fx", fxArgs, worktree, forwardSpec);
+
+    public static IReadOnlyList<string> SshArgs(string host, string executable, IReadOnlyList<string> commandArgs, string worktree, string? forwardSpec)
     {
-        var args = new List<string> { "-T", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ConnectTimeout=15" };
-        if (!string.IsNullOrWhiteSpace(forwardSpec)) args.AddRange(["-R", forwardSpec]);
-        args.Add(host);
-        args.Add(RemoteCommand(fxArgs, worktree));
-        return args;
+        var sshArgs = new List<string> { "-T", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ConnectTimeout=15" };
+        if (!string.IsNullOrWhiteSpace(forwardSpec)) sshArgs.AddRange(["-R", forwardSpec]);
+        sshArgs.Add(host);
+        sshArgs.Add(RemoteCommand(executable, commandArgs, worktree));
+        return sshArgs;
     }
 
-    /// <summary>The command the remote shell runs: fx is installed in ~/.local/bin, which a plain ssh shell
-    /// does not have on its PATH, so it is added first. Every value is quoted for the remote shell. Pure.</summary>
+    /// <summary>The command the remote shell runs: the installers put fx in ~/.local/bin and opencode in
+    /// ~/.opencode/bin, which a plain ssh shell does not have on its PATH, so they are added first. Every value
+    /// is quoted for the remote shell. Pure.</summary>
     public static string RemoteCommand(IReadOnlyList<string> fxArgs, string worktree) =>
-        $"export PATH=\"$HOME/.local/bin:$PATH\"; cd {HostTarget.Quote(worktree)}; exec fx {string.Join(" ", fxArgs.Select(HostTarget.Quote))}";
+        RemoteCommand("fx", fxArgs, worktree);
+
+    public static string RemoteCommand(string executable, IReadOnlyList<string> commandArgs, string worktree)
+    {
+        var path = executable == "opencode" ? "$HOME/.opencode/bin:$HOME/.local/bin:$PATH" : "$HOME/.local/bin:$PATH";
+        return $"export PATH=\"{path}\"; cd {HostTarget.Quote(worktree)}; exec {executable} {string.Join(" ", commandArgs.Select(HostTarget.Quote))}";
+    }
 
     private static AcpClient StartProcess(string command, IReadOnlyList<string> args, string workingDirectory, string errorPrefix,
         Action<JsonElement>? onUpdate, Action<string>? onError, Action? onTurnEnd)
@@ -129,8 +146,14 @@ public sealed class AcpClient : IAsyncDisposable
         if (result.TryGetProperty("agentCapabilities", out var caps)
             && caps.TryGetProperty("_meta", out var meta)
             && meta.TryGetProperty("fx", out var fx)
-            && fx.TryGetProperty("steering", out var steering))
-            SupportsSteering = steering.ValueKind == JsonValueKind.True;
+            && fx.TryGetProperty("steering", out var steering)
+            && steering.ValueKind == JsonValueKind.True)
+            _steeringProtocol = SteeringProtocol.Fx;
+        else if (result.TryGetProperty("_meta", out var resultMeta)
+            && resultMeta.TryGetProperty("steering", out var openCodeSteering)
+            && openCodeSteering.TryGetProperty("supported", out var supported)
+            && supported.ValueKind == JsonValueKind.True)
+            _steeringProtocol = SteeringProtocol.OpenCode;
     }
 
     /// <summary>Creates the session in <paramref name="cwd"/>. With an MCP url the orc tools are offered to the agent; a rejected url falls back to none.</summary>
@@ -254,15 +277,40 @@ public sealed class AcpClient : IAsyncDisposable
         await Task.CompletedTask;
     }
 
+    private JsonObject PromptParameters(string text) => new()
+    {
+        ["sessionId"] = SessionId,
+        ["prompt"] = new JsonArray { new JsonObject { ["type"] = "text", ["text"] = text } },
+    };
+
     private Task<JsonElement> PromptAsync(string text, bool steer, CancellationToken ct)
     {
-        var parameters = new JsonObject
-        {
-            ["sessionId"] = SessionId,
-            ["prompt"] = new JsonArray { new JsonObject { ["type"] = "text", ["text"] = text } },
-        };
+        var parameters = PromptParameters(text);
         if (steer) parameters["_meta"] = new JsonObject { ["fx"] = new JsonObject { ["steer"] = true } };
         return RequestAsync("session/prompt", parameters, null, ct);
+    }
+
+    /// <summary>Tries to steer the running turn. False when the turn already ended, so the text must be sent as a normal prompt.</summary>
+    private async Task<bool> TrySteerAsync(string text)
+    {
+        if (_steeringProtocol == SteeringProtocol.Fx)
+        {
+            try
+            {
+                await PromptAsync(text, steer: true, CancellationToken.None);
+                return true;
+            }
+            catch (AcpException e) when (e.Code == -32600) { return false; }
+        }
+        if (_steeringProtocol == SteeringProtocol.OpenCode)
+        {
+            var result = await RequestAsync("_session/steering", PromptParameters(text), TimeSpan.FromSeconds(30), CancellationToken.None);
+            var outcome = result.ValueKind == JsonValueKind.Object && result.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.String
+                ? o.GetString()
+                : null;
+            return outcome == "injected";
+        }
+        return false;
     }
 
     private void EnsurePump()
@@ -290,23 +338,7 @@ public sealed class AcpClient : IAsyncDisposable
                 if (SupportsSteering)
                 {
                     lock (_queue) _steering++;
-                    var steering = PromptAsync(text, steer: true, CancellationToken.None);
-                    _ = steering.ContinueWith(t =>
-                    {
-                        if (t.IsFaulted)
-                        {
-                            // The turn ended before the steering message was taken: send it as its own prompt.
-                            if (t.Exception?.InnerException is AcpException { Code: -32600 })
-                            {
-                                lock (_queue) _queue.Insert(0, text);
-                                EnsurePump();
-                            }
-                            else LogFault(text, t.Exception);
-                        }
-                        // Counted down only after a refused message is back in the queue, so Idle has no gap.
-                        lock (_queue) _steering--;
-                        _onTurnEnd?.Invoke();
-                    }, TaskScheduler.Default);
+                    _ = SteerOrRequeueAsync(text);
                     continue;
                 }
                 try { await _active; } catch (Exception) { /* logged by its tracking below */ }
@@ -318,6 +350,32 @@ public sealed class AcpClient : IAsyncDisposable
                 if (t.IsFaulted) LogFault(text, t.Exception);
                 _onTurnEnd?.Invoke();
             }, TaskScheduler.Default);
+        }
+    }
+
+    /// <summary>
+    /// Steers the running turn with <paramref name="text"/>; when the turn ended before the agent took it, waits for
+    /// its prompt request to settle and sends the text as its own prompt. Counts the message as steering until it is
+    /// either taken or back in the queue, so Idle has no gap.
+    /// </summary>
+    private async Task SteerOrRequeueAsync(string text)
+    {
+        var requeue = false;
+        try
+        {
+            try { requeue = !await TrySteerAsync(text); }
+            catch (Exception e) { LogFault(text, e); requeue = true; }
+            if (requeue)
+            {
+                try { if (_active is { IsCompleted: false }) await _active; } catch (Exception) { /* logged by its tracking */ }
+                lock (_queue) _queue.Insert(0, text);
+            }
+        }
+        finally
+        {
+            lock (_queue) _steering--;
+            if (requeue) EnsurePump();
+            _onTurnEnd?.Invoke();
         }
     }
 

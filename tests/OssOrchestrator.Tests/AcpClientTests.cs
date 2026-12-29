@@ -32,6 +32,11 @@ public class AcpClientTests
         Assert.Contains("exec fx 'acp' '--model' 'm x' '--permission-mode' 'full-access'", remote);
         // Without a forward (the MCP server did not start here) nothing is forwarded.
         Assert.DoesNotContain("-R", AcpClient.SshArgs("winbox-wsl", ["acp"], "/wt", null));
+
+        // opencode lives in ~/.opencode/bin on the remote host and takes no launch flags.
+        var remoteOpenCode = AcpClient.SshArgs("winbox-wsl", "opencode", ["acp"], "/wt", null)[^1];
+        Assert.Contains("export PATH=\"$HOME/.opencode/bin:$HOME/.local/bin:$PATH\"", remoteOpenCode);
+        Assert.Contains("exec opencode 'acp'", remoteOpenCode);
     }
 
     [Fact]
@@ -46,6 +51,9 @@ public class AcpClientTests
         Assert.Equal("· execute - shell: ls -la\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"tool_call","toolCallId":"call_y","name":"shell","kind":"execute","rawInput":{"arguments_json":"{\"command\":\"ls -la\"}"}}""")));
         Assert.Null(ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"pondering"}}""")));
         Assert.Null(ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"usage_update","size":42}""")));
+        // As opencode sends tool calls: an initial update without the command, then an in_progress update with it.
+        Assert.Equal("· execute - shell\n", ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"tool_call","toolCallId":"call_1","name":"shell","title":"shell","kind":"execute","status":"pending","rawInput":{"cwd":"/tmp/wt"}}""")));
+        Assert.Null(ManagedAgents.DescribeUpdate(Json("""{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"in_progress","kind":"execute","title":"printf hello","rawInput":{"command":"printf hello","cwd":"/tmp/wt"}}""")));
     }
 
     private sealed class FakeFx : IAsyncDisposable
@@ -239,5 +247,182 @@ public class AcpClientTests
         Assert.Equal("openai/gpt-x", fx.ConfigOptionParams!.Value.GetProperty("value").GetString());
         await fx.Client.SetModeAsync("auto", CancellationToken.None);
         Assert.Equal("auto", fx.ModeParams!.Value.GetProperty("modeId").GetString());
+    }
+
+    [Fact]
+    public async Task OpenCode_configures_the_session_and_steers_with_its_own_request()
+    {
+        await using var oc = new FakeOpenCode(steerInjected: true);
+        await oc.Client.InitializeAsync(CancellationToken.None);
+        Assert.True(oc.Client.SupportsSteering);
+
+        var sessionId = await oc.Client.NewSessionAsync("/tmp/wt", "http://127.0.0.1:5391/mcp", CancellationToken.None);
+        Assert.Equal("ses_1", sessionId);
+        Assert.Equal("http://127.0.0.1:5391/mcp", oc.NewSessionParams!.Value.GetProperty("mcpServers")[0].GetProperty("url").GetString());
+
+        await oc.Client.SetConfigOptionAsync("model", AgentBackend.OpenCodeModel(new AgentProfileDoc { Agent = "opencode" }), CancellationToken.None);
+        Assert.Equal("model", oc.ConfigOptions.Last().GetProperty("configId").GetString());
+        Assert.Equal("opencode/deepseek-v4.1-flash-free", oc.ConfigOptions.Last().GetProperty("value").GetString());
+        await oc.Client.SetConfigOptionAsync("effort", "high", CancellationToken.None);
+        Assert.Equal("effort", oc.ConfigOptions.Last().GetProperty("configId").GetString());
+
+        oc.Client.Send("first");
+        await oc.SawFirstPrompt.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await oc.UntilAsync(() => oc.Client.Busy);
+
+        // While the turn runs, a message goes to opencode's steering request, not a second session/prompt.
+        oc.Client.Send("second");
+        await oc.SawSteer.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal("ses_1", oc.SteerParams!.Value.GetProperty("sessionId").GetString());
+        Assert.Equal("second", oc.SteerParams!.Value.GetProperty("prompt")[0].GetProperty("text").GetString());
+        await oc.UntilAsync(() => oc.Client.Idle);
+        Assert.Equal(["first"], oc.Prompts());
+
+        oc.Client.Send("third");
+        await oc.SawSecondPrompt.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await oc.UntilAsync(() => oc.Client.Idle);
+        Assert.Equal(["first", "third"], oc.Prompts());
+    }
+
+    [Fact]
+    public async Task An_opencode_steer_that_finds_no_running_turn_becomes_its_own_prompt()
+    {
+        await using var oc = new FakeOpenCode(steerInjected: false);
+        await oc.Client.InitializeAsync(CancellationToken.None);
+        await oc.Client.NewSessionAsync("/tmp/wt", null, CancellationToken.None);
+        Assert.True(oc.Client.SupportsSteering);
+
+        oc.Client.Send("first");
+        await oc.SawFirstPrompt.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await oc.UntilAsync(() => oc.Client.Busy);
+
+        oc.Client.Send("second");
+        await oc.SawSteer.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await oc.SawSecondPrompt.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await oc.UntilAsync(() => oc.Client.Idle);
+        Assert.Equal(["first", "second"], oc.Prompts());
+    }
+
+    private sealed class FakeOpenCode : IAsyncDisposable
+    {
+        private readonly bool _steerInjected;
+        private readonly Pipe _clientToServer = new();
+        private readonly Pipe _serverToClient = new();
+        private readonly List<string> _prompts = [];
+        private readonly Task _server;
+        public readonly List<JsonElement> ConfigOptions = [];
+        public JsonElement? NewSessionParams;
+        public JsonElement? SteerParams;
+        public readonly TaskCompletionSource SawFirstPrompt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource SawSteer = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource SawSecondPrompt = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public AcpClient Client { get; }
+
+        public FakeOpenCode(bool steerInjected)
+        {
+            _steerInjected = steerInjected;
+            Client = new AcpClient(
+                new StreamReader(_serverToClient.Reader.AsStream()),
+                new StreamWriter(_clientToServer.Writer.AsStream()));
+            _server = Task.Run(ServerAsync);
+        }
+
+        public string[] Prompts()
+        {
+            lock (_prompts) return [.. _prompts];
+        }
+
+        public async Task UntilAsync(Func<bool> seen)
+        {
+            for (var i = 0; i < 200 && !seen(); i++) await Task.Delay(25);
+            Assert.True(seen(), "the fake opencode server did not get there in time");
+        }
+
+        private async Task ServerAsync()
+        {
+            var reader = new StreamReader(_clientToServer.Reader.AsStream());
+            var writer = new StreamWriter(_serverToClient.Writer.AsStream()) { AutoFlush = true };
+            var prompts = 0;
+            long? firstPromptId = null;
+            string? line;
+            while ((line = await reader.ReadLineAsync()) is not null)
+            {
+                var message = Json(line);
+                var id = message.TryGetProperty("id", out var i) ? i.GetInt64() : (long?)null;
+                var method = message.TryGetProperty("method", out var m) ? m.GetString() : null;
+                if (method is null) continue;
+                var parameters = message.GetProperty("params");
+                switch (method)
+                {
+                    case "initialize":
+                        await Reply(writer, id, """{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}},"_meta":{"steering":{"supported":true}}}""");
+                        break;
+                    case "session/new":
+                        NewSessionParams = parameters.Clone();
+                        await Reply(writer, id, """{"sessionId":"ses_1","configOptions":[{"id":"model","currentValue":"opencode/deepseek-v4.1-flash-free"}]}""");
+                        break;
+                    case "session/set_config_option":
+                        lock (ConfigOptions) ConfigOptions.Add(parameters.Clone());
+                        await Reply(writer, id, """{}""");
+                        break;
+                    case "session/prompt":
+                    {
+                        prompts++;
+                        var text = parameters.GetProperty("prompt")[0].GetProperty("text").GetString() ?? "";
+                        lock (_prompts) _prompts.Add(text);
+                        if (prompts == 1)
+                        {
+                            firstPromptId = id;
+                            SawFirstPrompt.TrySetResult();
+                        }
+                        else
+                        {
+                            SawSecondPrompt.TrySetResult();
+                            await Notify(writer, """{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}""");
+                            await Reply(writer, id, """{"stopReason":"end_turn"}""");
+                        }
+                        break;
+                    }
+                    case "_session/steering":
+                        SteerParams = parameters.Clone();
+                        SawSteer.TrySetResult();
+                        if (_steerInjected)
+                        {
+                            await Reply(writer, id, """{"outcome":"injected"}""");
+                        }
+                        else
+                        {
+                            await Reply(writer, id, """{"outcome":"promptRequired","reason":"noRunningTurn"}""");
+                        }
+                        await Reply(writer, firstPromptId, """{"stopReason":"end_turn"}""");
+                        break;
+                }
+            }
+        }
+
+        private static Task Reply(StreamWriter writer, long? id, string result) =>
+            writer.WriteLineAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = id,
+                ["result"] = JsonNode.Parse(result),
+            }.ToJsonString());
+
+        private static Task Notify(StreamWriter writer, string update) =>
+            writer.WriteLineAsync(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["method"] = "session/update",
+                ["params"] = new JsonObject { ["sessionId"] = "ses_1", ["update"] = JsonNode.Parse(update) },
+            }.ToJsonString());
+
+        public async ValueTask DisposeAsync()
+        {
+            await Client.DisposeAsync();
+            await _clientToServer.Writer.CompleteAsync();
+            await _serverToClient.Writer.CompleteAsync();
+            try { await _server.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (Exception) { /* the pipes are closed */ }
+        }
     }
 }

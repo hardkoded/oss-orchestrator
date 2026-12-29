@@ -6,10 +6,10 @@ namespace OssOrchestrator.Agent;
 public enum StuckAction { None, Nudge, Move }
 
 /// <summary>
-/// The local agents the orchestrator runs itself: up to the profile's live-session limit of fx ACP sessions per
-/// enabled profile, each claiming the next free issue of its repo and working in its own worktree. Sessions are
-/// started and resumed by the passes, can be sent messages while they run, and their worktrees are removed when
-/// the session ends for good.
+/// The local agents the orchestrator runs itself: up to the profile's live-session limit of fx or opencode ACP
+/// sessions per enabled profile, each claiming the next free issue of its repo and working in its own worktree.
+/// Sessions are started and resumed by the passes, can be sent messages while they run, and their worktrees are
+/// removed when the session ends for good.
 /// </summary>
 public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log)
 {
@@ -17,6 +17,10 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     private readonly Dictionary<string, StringBuilder> _transcripts = [];
     /// <summary>The profile each live session was started with, so edits can be applied to it instead of restarting it.</summary>
     private readonly Dictionary<string, AgentProfileDoc> _applied = [];
+    /// <summary>The agent the live process actually speaks ("fx" or "opencode"), even after the profile is edited to the other one.</summary>
+    private readonly Dictionary<string, string> _runningAgents = [];
+    /// <summary>Agent changes already reported per session and wanted agent, so the notice is not repeated every pass.</summary>
+    private readonly HashSet<string> _agentChangeNotices = [];
     /// <summary>When arriving messages last woke a pass, so the dashboard transcript stays fresh without a pass per chunk.</summary>
     private DateTimeOffset _lastMessageWake = DateTimeOffset.MinValue;
     /// <summary>When each live session last produced output or was sent something. Silent ones are nudged (see CheckStuckAsync).</summary>
@@ -32,9 +36,18 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     /// <summary>Where the fx executable is. ORC_FX_PATH overrides the fx on the PATH.</summary>
     private static string FxPath => Environment.GetEnvironmentVariable("ORC_FX_PATH") ?? "fx";
 
+    /// <summary>Where the opencode executable is. ORC_OPENCODE_PATH overrides the opencode on the PATH.</summary>
+    private static string OpenCodePath => Environment.GetEnvironmentVariable("ORC_OPENCODE_PATH") ?? "opencode";
+
+    /// <summary>The executable that runs the profile's ACP sessions here.</summary>
+    private static string LocalProgram(AgentProfileDoc profile) => AgentBackend.IsOpenCode(profile) ? OpenCodePath : FxPath;
+
+    /// <summary>The agent command on a remote host, where it is found on PATH rather than at a local override.</summary>
+    private static string RemoteProgram(AgentProfileDoc profile) => AgentBackend.Name(profile);
+
     private const int TranscriptCap = 12000;
 
-    /// <summary>Sent after a resume: the interrupted turn is not continued by fx on its own.</summary>
+    /// <summary>Sent after a resume: the interrupted turn is not continued by the agent on its own.</summary>
     private static string ResumePrompt(string key) =>
         $"The orchestrator restarted and your previous turn was interrupted. Continue working on this issue ({key}). " +
         "If you were waiting for my reply to a question, do not proceed without it: restate the question if needed and wait. " +
@@ -144,7 +157,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     }
 
     /// <summary>
-    /// Claims the next free issue for the profile, creates its worktree and starts its fx session with the worker
+    /// Claims the next free issue for the profile, creates its worktree and starts its agent session with the worker
     /// prompt. Does nothing (and returns false) when the profile already runs its live-session limit of sessions,
     /// no issue is free, or the launch fails; a failed launch claims nothing: the session record, the in-progress
     /// label and the worktree are rolled back. True only when a session actually started, so the caller can fill
@@ -171,11 +184,11 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             }
             finally { orc.Local.Release(); }
 
-            // A remote host that cannot run the session yet (asleep, fx not installed there) claims nothing:
+            // A remote host that cannot run the session yet (asleep, agent not installed there) claims nothing:
             // the next pass tries again, so bringing the host up is all it takes.
             if (target.IsRemote)
             {
-                var (preOk, preError) = await target.PreflightAsync(profile.Pwd, ct);
+                var (preOk, preError) = await target.PreflightAsync(profile.Pwd, RemoteProgram(profile), ct);
                 if (!preOk)
                 {
                     await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {preError}; not claiming an issue");
@@ -317,10 +330,11 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         {
             foreach (var folder in new[] { profile.Pwd, settings.Folder })
                 if (!Directory.Exists(RepoPaths.Normalize(folder))) return $"the folder {folder} does not exist";
-            try { return (await target.RunAsync(null, FxPath, ["--version"], ct)).ExitCode == 0 ? null : "fx does not run"; }
-            catch (Exception e) { return $"fx does not run: {e.Message}"; }
+            var name = AgentBackend.Name(profile);
+            try { return (await target.RunAsync(null, LocalProgram(profile), ["--version"], ct)).ExitCode == 0 ? null : $"{name} does not run"; }
+            catch (Exception e) { return $"{name} does not run: {e.Message}"; }
         }
-        var (ok, error) = await target.PreflightAsync(profile.Pwd, ct);
+        var (ok, error) = await target.PreflightAsync(profile.Pwd, RemoteProgram(profile), ct);
         return ok ? null : error;
     }
 
@@ -399,7 +413,13 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             client = started;
             await client.InitializeAsync(ct);
             var sessionId = await client.NewSessionAsync(path, sessionMcpUrl, ct);
-            lock (_gate) { _live[key] = client; _applied[key] = Clone(profile); }
+            await ConfigureAsync(client, profile, ct);
+            lock (_gate)
+            {
+                _live[key] = client;
+                _applied[key] = Clone(profile);
+                _runningAgents[key] = AgentBackend.Name(profile);
+            }
             await SaveAcpSessionIdAsync(key, sessionId);
             var prompt = LocalWork.Prompt(settings, n, path, target.IsRemote ? target.RepoFolder : settings.Folder);
             client.Send(handover ? $"{prompt}\n\n{CloudSessions.HandoverNote(n, pr)}" : prompt);
@@ -410,7 +430,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         }
         catch (Exception e)
         {
-            if (client is not null) { lock (_gate) _live.Remove(key); await client.DisposeAsync(); }
+            if (client is not null) { lock (_gate) { _live.Remove(key); _runningAgents.Remove(key); } await client.DisposeAsync(); }
             Discard(key);
             if (created) await GitWorktree.RemoveAsync(target, path, n, deleteBranch: !handover, ct);
             return (false, e.Message);
@@ -418,7 +438,21 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     }
 
     /// <summary>
-    /// Reconnects to the fx session of a managed local session that has no live connection (after an agent
+    /// Applies the profile's agent settings after a session is created or resumed. fx takes model, provider, effort
+    /// and permission mode on its command line; opencode takes them as session config options (provider is part of
+    /// its model id). opencode's model is always set, so a blank model uses its default free DeepSeek model instead
+    /// of whatever the machine happens to have selected.
+    /// </summary>
+    private static async Task ConfigureAsync(AcpClient client, AgentProfileDoc profile, CancellationToken ct)
+    {
+        if (!AgentBackend.IsOpenCode(profile)) return;
+        await client.SetConfigOptionAsync("model", AgentBackend.OpenCodeModel(profile), ct);
+        if (!string.IsNullOrWhiteSpace(profile.Effort))
+            await client.SetConfigOptionAsync("effort", profile.Effort.Trim(), ct);
+    }
+
+    /// <summary>
+    /// Reconnects to the ACP session of a managed local session that has no live connection (after an agent
     /// restart). When it cannot be resumed, the session is forgotten but its worktree is kept for the user.
     /// </summary>
     public async Task ResumeAsync(AgentProfileDoc profile, RepoDoc settings, string key, CloudDoc doc, CancellationToken ct)
@@ -430,7 +464,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         {
             Discard(key);
             await orc.ForgetAsync(key);
-            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {key} has no resumable fx session, forgot it (worktree kept{(worktree is null ? "" : $" at {target.Describe(worktree)}")})");
+            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {key} has no resumable ACP session, forgot it (worktree kept{(worktree is null ? "" : $" at {target.Describe(worktree)}")})");
             return;
         }
         // A remote host that cannot be reached (asleep, distro down) keeps its session: the next pass retries.
@@ -448,7 +482,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         {
             Discard(key);
             await orc.ForgetAsync(key);
-            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {key} has no resumable fx session, forgot it (worktree kept at {target.Describe(worktree!)})");
+            await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: {key} has no resumable ACP session, forgot it (worktree kept at {target.Describe(worktree!)})");
             return;
         }
         var remotePort = doc.McpPort;
@@ -464,10 +498,12 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             client = started;
             await client.InitializeAsync(ct);
             await client.ResumeSessionAsync(doc.AcpSessionId, worktree!, ct, sessionMcpUrl);
+            await ConfigureAsync(client, profile, ct);
             lock (_gate)
             {
                 _live[key] = client;
                 _applied[key] = Clone(profile);
+                _runningAgents[key] = AgentBackend.Name(profile);
                 // The transcript before the restart is still in the session record: keep showing it, minus the
                 // old call-id-only tool lines that no longer render usefully.
                 var buffer = new StringBuilder();
@@ -484,8 +520,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         {
             if (client is not null) await client.DisposeAsync();
             Discard(key);
-            // The host went away mid-resume (transport died) rather than fx refusing: keep the session and
-            // retry next pass. fx answering with an error means the saved session is really gone: forget it.
+            // The host went away mid-resume (transport died) rather than the agent refusing: keep the session and
+            // retry next pass. The agent answering with an error means the saved session is really gone: forget it.
             if (target.IsRemote && e is IOException or TimeoutException)
             {
                 await log.WriteLineAsync($"{DateTime.Now:T} could not resume managed local agent {profile.Name} on {key}: {e.Message}. Keeping the session, will retry (worktree at {target.Describe(worktree!)})");
@@ -515,6 +551,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         {
             _transcripts.Remove(key);
             _applied.Remove(key);
+            _runningAgents.Remove(key);
+            _agentChangeNotices.RemoveWhere(k => k.StartsWith($"{key}»", StringComparison.Ordinal));
             _lastActivity.Remove(key);
             _idleNudges.Remove(key);
             foreach (var id in _toolSummaries.Keys.Where(k => k.StartsWith($"{key}»", StringComparison.Ordinal)).ToList())
@@ -529,6 +567,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         Name = p.Name,
         Pwd = p.Pwd,
         Repo = p.Repo,
+        Agent = p.Agent,
         Model = p.Model,
         Provider = p.Provider,
         Effort = p.Effort,
@@ -543,18 +582,20 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
 
     /// <summary>
     /// Applies a profile edit to its running session: model, provider, effort and permission mode change on the
-    /// live fx session (between turns), so editing a profile needs no restart. Working folder and repo belong to
-    /// the session's worktree and claim, so they apply to its next session instead. A change that lands mid-turn
-    /// is retried on the next pass.
+    /// live ACP session (between turns), so editing a profile needs no restart. Working folder, repo, host and
+    /// the agent itself belong to the session's process or worktree, so they apply to its next session instead.
+    /// A change that lands mid-turn is retried on the next pass.
     /// </summary>
     public async Task ApplyChangesAsync(AgentProfileDoc profile, string key)
     {
         AcpClient? client;
         AgentProfileDoc? applied;
+        string? runningAgent;
         lock (_gate)
         {
             _live.TryGetValue(key, out client);
             _applied.TryGetValue(key, out applied);
+            _runningAgents.TryGetValue(key, out runningAgent);
         }
         if (client is null || client.SessionId is null || applied is null) return;
         var appliedChanges = new List<string>();
@@ -570,14 +611,44 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(profile.Model) && profile.Model != applied.Model)
-            await TryAsync($"model {profile.Model}", () => client.SetConfigOptionAsync("model", profile.Model!, CancellationToken.None));
-        if (!string.IsNullOrWhiteSpace(profile.Provider) && profile.Provider != applied.Provider)
-            await TryAsync($"provider {profile.Provider}", () => client.SetConfigOptionAsync("provider", profile.Provider!, CancellationToken.None));
-        if (!string.IsNullOrWhiteSpace(profile.Effort) && profile.Effort != applied.Effort)
-            await TryAsync($"effort {profile.Effort}", () => client.SetConfigOptionAsync("effort", profile.Effort!, CancellationToken.None));
-        if (ModeOf(profile.PermissionMode) != ModeOf(applied.PermissionMode))
-            await TryAsync($"permission mode {ModeOf(profile.PermissionMode)}", () => client.SetModeAsync(ModeOf(profile.PermissionMode), CancellationToken.None));
+        var runningOpenCode = (runningAgent ?? AgentBackend.Name(applied)) == "opencode";
+        var profileOpenCode = AgentBackend.IsOpenCode(profile);
+        if (runningOpenCode != profileOpenCode)
+        {
+            var notice = $"{key}»{AgentBackend.Name(profile)}";
+            bool first;
+            lock (_gate) first = _agentChangeNotices.Add(notice);
+            if (first)
+                await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: its agent changed; that applies to its next session, not {key}");
+            return;
+        }
+
+        if (runningOpenCode)
+        {
+            // opencode carries the provider in its model id and has no permission mode here (those apply to fx).
+            var wantModel = AgentBackend.OpenCodeModel(profile);
+            var oldModel = AgentBackend.OpenCodeModel(applied);
+            var wantEffort = string.IsNullOrWhiteSpace(profile.Effort) ? null : profile.Effort.Trim();
+            var oldEffort = string.IsNullOrWhiteSpace(applied.Effort) ? null : applied.Effort.Trim();
+            var modelChanged = wantModel != oldModel;
+            if (modelChanged)
+                await TryAsync($"model {wantModel}", () => client.SetConfigOptionAsync("model", wantModel, CancellationToken.None));
+            if (wantEffort is not null && (wantEffort != oldEffort || modelChanged))
+                await TryAsync($"effort {wantEffort}", () => client.SetConfigOptionAsync("effort", wantEffort, CancellationToken.None));
+            else if (wantEffort is null && oldEffort is not null)
+                await TryAsync("effort default", () => client.SetConfigOptionAsync("effort", "default", CancellationToken.None));
+        }
+        else
+        {
+            if (!string.IsNullOrWhiteSpace(profile.Model) && profile.Model != applied.Model)
+                await TryAsync($"model {profile.Model}", () => client.SetConfigOptionAsync("model", profile.Model!, CancellationToken.None));
+            if (!string.IsNullOrWhiteSpace(profile.Provider) && profile.Provider != applied.Provider)
+                await TryAsync($"provider {profile.Provider}", () => client.SetConfigOptionAsync("provider", profile.Provider!, CancellationToken.None));
+            if (!string.IsNullOrWhiteSpace(profile.Effort) && profile.Effort != applied.Effort)
+                await TryAsync($"effort {profile.Effort}", () => client.SetConfigOptionAsync("effort", profile.Effort!, CancellationToken.None));
+            if (ModeOf(profile.PermissionMode) != ModeOf(applied.PermissionMode))
+                await TryAsync($"permission mode {ModeOf(profile.PermissionMode)}", () => client.SetModeAsync(ModeOf(profile.PermissionMode), CancellationToken.None));
+        }
         if (profile.Pwd != applied.Pwd || profile.Repo != applied.Repo || profile.Host != applied.Host || profile.RepoFolder != applied.RepoFolder)
             await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: its working folder, repo or host changed; that applies to its next session, not {key}");
 
@@ -648,19 +719,20 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         catch (Exception e) { await log.WriteLineAsync($"{DateTime.Now:T} could not clear in-progress on {settings.Repo}#{issue} after a failed managed launch: {e.Message}"); }
     }
 
-    /// <summary>Starts the fx process for a session, locally or over ssh on the profile's host, and returns it
+    /// <summary>Starts the ACP process for a session, locally or over ssh on the profile's host, and returns it
     /// with the MCP url the session should use: this machine's own, or the forwarded port on the host.</summary>
     private (AcpClient Client, string? McpUrl) StartClient(AgentProfileDoc profile, string key, string worktree, HostTarget target, int? remotePort)
     {
         void OnError(string error) { _ = log.WriteLineAsync($"{DateTime.Now:T} managed {key}: {error}"); orc.Changed(); }
         void OnTurnEnd() => orc.Changed();
-        var fxArgs = AcpClient.ArgsFor(profile.Model, profile.Provider, profile.Effort, profile.PermissionMode);
+        var args = AgentBackend.Args(profile);
+        var name = AgentBackend.Name(profile);
         if (!target.IsRemote)
-            return (AcpClient.Start(FxPath, fxArgs, worktree, update => AppendUpdate(key, update), OnError, OnTurnEnd), mcpUrl);
+            return (AcpClient.Start(LocalProgram(profile), args, worktree, update => AppendUpdate(key, update), OnError, OnTurnEnd, name), mcpUrl);
         var port = remotePort ?? NextFreePort([]);
         var sessionUrl = RemoteMcpUrl(mcpUrl, port);
         var forward = sessionUrl is null ? null : ForwardSpec(mcpUrl, port);
-        return (AcpClient.StartSsh(HostTarget.SshPath, target.Host!, fxArgs, worktree, forward,
+        return (AcpClient.StartSsh(HostTarget.SshPath, target.Host!, RemoteProgram(profile), args, worktree, forward,
             update => AppendUpdate(key, update), OnError, OnTurnEnd), sessionUrl);
     }
 
@@ -746,13 +818,19 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             lock (_gate) _toolSummaries[$"{key}»{callId}"] = parts;
             text = ToolLine(parts, null);
         }
-        else if (kind == "tool_call_update" && callId is not null
-            && update.TryGetProperty("status", out var s) && s.GetString() is "failed" or "completed")
+        else if (kind == "tool_call_update" && callId is not null)
         {
-            bool found;
+            // opencode sends the command in an in_progress update and a completion update with no name or input:
+            // remember everything each update adds so the completion line keeps the tool and its command.
+            var id = $"{key}»{callId}";
             (string Type, string Name, string? Command) parts;
-            lock (_gate) found = _toolSummaries.TryGetValue($"{key}»{callId}", out parts);
-            text = found ? ToolLine(parts, s.GetString()) : DescribeUpdate(update);
+            lock (_gate)
+            {
+                parts = _toolSummaries.TryGetValue(id, out var known) ? MergeToolParts(known, update) : ToolParts(update);
+                _toolSummaries[id] = parts;
+            }
+            var status = update.TryGetProperty("status", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() : null;
+            text = status is "failed" or "completed" ? ToolLine(parts, status) : null;
         }
         else text = DescribeUpdate(update);
         if (text is null) return;
@@ -799,6 +877,16 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         var type = Field("kind") ?? Field("type") ?? "tool";
         var name = Field("name") ?? Field("tool_name") ?? Field("title") ?? "tool call";
         return (type, name, CommandOf(update));
+    }
+
+    /// <summary>A tool update fills in what the earlier call did not have (opencode's command arrives on in_progress), never blanks a known field.</summary>
+    private static (string Type, string Name, string? Command) MergeToolParts((string Type, string Name, string? Command) known, JsonElement update)
+    {
+        string? Field(string name) => update.TryGetProperty(name, out var f) && f.ValueKind == JsonValueKind.String ? f.GetString() : null;
+        var type = Field("kind") ?? Field("type") ?? known.Type;
+        var name = Field("name") ?? Field("tool_name") ?? known.Name;
+        if (name == "tool call" && Field("title") is { Length: > 0 } title) name = title;
+        return (type, name, CommandOf(update) ?? known.Command);
     }
 
     private static string ToolLine((string Type, string Name, string? Command) parts, string? status)

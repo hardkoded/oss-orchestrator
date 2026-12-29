@@ -21,7 +21,28 @@ public class AgentProfileTests
         var profile = Profile();
 
         Assert.Null(AgentProfileDoc.Validate(profile));
-        Assert.Equal(("fx worker", null, "full-access"), (profile.Name, profile.Model, profile.PermissionMode));
+        Assert.Equal(("fx worker", null, "full-access", "fx"), (profile.Name, profile.Model, profile.PermissionMode, profile.Agent));
+    }
+
+    [Fact]
+    public void An_opencode_profile_needs_a_provider_model_id_and_is_not_for_herdr()
+    {
+        var profile = Profile();
+        profile.Agent = " opencode ";
+        profile.Model = " opencode/deepseek-v4.1-flash-free ";
+        Assert.Null(AgentProfileDoc.Validate(profile));
+        Assert.Equal(("opencode", "opencode/deepseek-v4.1-flash-free"), (profile.Agent, profile.Model));
+
+        profile.Model = "deepseek-v4.1-flash-free";
+        Assert.NotNull(AgentProfileDoc.Validate(profile));
+
+        profile.Model = AgentProfileDoc.OpenCodeDefaultModel;
+        profile.HerdrSpace = "OSS";
+        Assert.NotNull(AgentProfileDoc.Validate(profile));
+
+        profile.HerdrSpace = null;
+        profile.Agent = "claude";
+        Assert.NotNull(AgentProfileDoc.Validate(profile));
     }
 
     [Theory]

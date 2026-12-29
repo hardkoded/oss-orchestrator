@@ -212,34 +212,40 @@ public sealed class SessionStatus
 
 /// <summary>
 /// One local agent the orchestrator runs itself, created from the dashboard's Agents tab. The agent reads these
-/// documents (ids "agent-…") and keeps up to <see cref="LiveLimit"/> fx ACP sessions per enabled profile.
+/// documents (ids "agent-…") and keeps up to <see cref="LiveLimit"/> ACP sessions per enabled profile.
 /// Mirrored in the web project.
 /// </summary>
 public sealed class AgentProfileDoc
 {
+    /// <summary>The opencode model a profile uses when its model is blank.</summary>
+    public const string OpenCodeDefaultModel = "opencode/deepseek-v4.1-flash-free";
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     /// <summary>The folder under which the profile's worktrees are created: on this machine, or on Host when set.</summary>
     public string Pwd { get; set; } = "";
-    /// <summary>The SSH destination of the machine the fx session runs on (an alias from ~/.ssh/config).
+    /// <summary>The SSH destination of the machine the session runs on (an alias from ~/.ssh/config).
     /// Null or blank runs on this machine.</summary>
     public string? Host { get; set; }
     /// <summary>The clone of the repo on Host, as that machine knows it. Set only with Host.</summary>
     public string? RepoFolder { get; set; }
     /// <summary>The repo ("owner/name") whose issues the profile claims.</summary>
     public string Repo { get; set; } = "";
-    /// <summary>The fx model id. Empty uses fx's saved default.</summary>
+    /// <summary>The ACP agent: "fx" (default) or "opencode".</summary>
+    public string? Agent { get; set; } = "fx";
+    /// <summary>The fx model id, or the opencode provider/model id. Empty uses the agent's default.</summary>
     public string? Model { get; set; }
+    /// <summary>The fx provider. Opencode carries the provider in <see cref="Model"/>.</summary>
     public string? Provider { get; set; }
     public string? Effort { get; set; }
-    /// <summary>ask, auto or full-access. Empty means full-access.</summary>
+    /// <summary>ask, auto or full-access. Empty means full-access. Applies to fx only.</summary>
     public string? PermissionMode { get; set; }
     public bool Enabled { get; set; } = true;
-    /// <summary>How many fx sessions this profile may run at once, each on its own issue and worktree.
+    /// <summary>How many sessions this profile may run at once, each on its own issue and worktree.
     /// Profiles saved before this existed have no value (0), which <see cref="LiveLimit"/> reads as 1.</summary>
     public int MaxLiveSessions { get; set; } = 1;
-    /// <summary>The name of a Herdr app space. When set, each session is a Claude Code tab in that space (see HerdrTabs)
-    /// instead of an fx ACP session. Local only: not with Host.</summary>
+    /// <summary>The name of a Herdr app space. When set, each session is an fx tab in that space (see HerdrTabs)
+    /// instead of a hidden ACP session. Local only: not with Host.</summary>
     public string? HerdrSpace { get; set; }
 
     /// <summary>The live-session limit to enforce: the profile's count clamped to 1–10, so 1 for older profiles.</summary>
