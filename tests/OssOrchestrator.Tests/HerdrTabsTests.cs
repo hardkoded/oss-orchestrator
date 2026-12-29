@@ -86,8 +86,16 @@ public class HerdrTabsTests
     public void The_terminal_is_read_from_the_reply_and_a_reply_without_one_is_no_error()
     {
         Assert.Equal("t4s", HerdrTabs.TerminalIdOf("""{"tab":"tb1","terminal":"t4s"}"""));
+        Assert.Equal("t4s", HerdrTabs.TerminalIdOf("""{"tab":"tb1","terminal":"winbox-wsl/t4s"}"""));
         Assert.Null(HerdrTabs.TerminalIdOf("""{"tab":"tb1"}"""));
         Assert.Null(HerdrTabs.TerminalIdOf("nope"));
+    }
+
+    [Fact]
+    public void A_terminal_on_this_machine_is_addressed_by_hc_without_the_machine_prefix()
+    {
+        Assert.Equal("t3", HerdrTabs.LocalTerminal("winbox-wsl/t3"));
+        Assert.Equal("t3", HerdrTabs.LocalTerminal("t3"));
     }
 
     [Theory]
@@ -130,6 +138,8 @@ public class HerdrTabsTests
         Assert.Null(HerdrTabs.TerminalOfTab(ls, "tb2"));
         Assert.Null(HerdrTabs.TerminalOfTab(ls, "tb9"));
         Assert.Null(HerdrTabs.TerminalOfTab("nope", "tb1"));
+        const string remote = """{"spaces":[{"id":"winbox-wsl/sp1","name":"OSS","tabs":[{"id":"winbox-wsl/tb1","name":"a","terminals":[{"terminal":"winbox-wsl/t7","pane":"p1"}]}]}]}""";
+        Assert.Equal("t7", HerdrTabs.TerminalOfTab(remote, "winbox-wsl/tb1"));
     }
 
     [Fact]

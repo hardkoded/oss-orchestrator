@@ -82,10 +82,18 @@ public static class HerdrTabs
         try
         {
             using var doc = JsonDocument.Parse(replyJson);
-            return doc.RootElement.TryGetProperty("terminal", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+            return doc.RootElement.TryGetProperty("terminal", out var t) && t.ValueKind == JsonValueKind.String && t.GetString() is { } terminal
+                ? LocalTerminal(terminal) : null;
         }
         catch (JsonException) { return null; }
     }
+
+    /// <summary>
+    /// The local hc address of a terminal. herdr-app prefixes a terminal with its machine when the Herdr app runs on
+    /// another machine (for example "winbox-wsl/t3" from the Mac for this WSL machine), while hc on that machine
+    /// addresses it without the machine ("t3"). Pure.
+    /// </summary>
+    public static string LocalTerminal(string terminal) => terminal[(terminal.LastIndexOf('/') + 1)..];
 
     /// <summary>The state from the output of <c>hc get</c>: a terminal that is gone makes hc exit non-zero and print the
     /// reason as JSON on stderr, not stdout. Pure.</summary>
@@ -118,7 +126,7 @@ public static class HerdrTabs
         catch (JsonException) { return HerdrState.Unknown; }
     }
 
-    /// <summary>The first terminal of a tab in the output of <c>herdr-app ls</c>, or null when the tab is not there. Pure.</summary>
+    /// <summary>The first terminal of a tab in the output of <c>herdr-app ls</c> as a local hc address, or null when the tab is not there. Pure.</summary>
     public static string? TerminalOfTab(string lsJson, string tabId)
     {
         try
@@ -133,7 +141,7 @@ public static class HerdrTabs
                     if (!tab.TryGetProperty("id", out var id) || id.GetString() != tabId) continue;
                     if (tab.TryGetProperty("terminals", out var terminals) && terminals.ValueKind == JsonValueKind.Array)
                         foreach (var t in terminals.EnumerateArray())
-                            if (t.TryGetProperty("terminal", out var name) && name.ValueKind == JsonValueKind.String) return name.GetString();
+                            if (t.TryGetProperty("terminal", out var name) && name.ValueKind == JsonValueKind.String && name.GetString() is { } terminal) return LocalTerminal(terminal);
                     return null;
                 }
             }
@@ -146,7 +154,7 @@ public static class HerdrTabs
     /// terminal was saved), else null.</summary>
     public static async Task<string?> TerminalOfAsync(CloudDoc doc, CancellationToken ct)
     {
-        if (!string.IsNullOrEmpty(doc.HerdrTerminal)) return doc.HerdrTerminal;
+        if (!string.IsNullOrEmpty(doc.HerdrTerminal)) return LocalTerminal(doc.HerdrTerminal);
         if (string.IsNullOrEmpty(doc.HerdrTab)) return null;
         try
         {
@@ -205,7 +213,7 @@ public static class HerdrTabs
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(TimeSpan.FromSeconds(30));
-            var (code, _, _) = await RunAsync(HcPath, ["send", terminal, "--", text], limit.Token);
+            var (code, _, _) = await RunAsync(HcPath, ["send", LocalTerminal(terminal), "--", text], limit.Token);
             return code == 0;
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested)) { return false; }
@@ -218,7 +226,7 @@ public static class HerdrTabs
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(TimeSpan.FromSeconds(30));
-            var (code, stdout, _) = await RunAsync(HcPath, ["read", terminal], limit.Token);
+            var (code, stdout, _) = await RunAsync(HcPath, ["read", LocalTerminal(terminal)], limit.Token);
             return code == 0 ? stdout : null;
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested)) { return null; }
@@ -232,7 +240,7 @@ public static class HerdrTabs
         {
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
             limit.CancelAfter(TimeSpan.FromSeconds(30));
-            var (_, stdout, stderr) = await RunAsync(HcPath, ["get", terminal], limit.Token);
+            var (_, stdout, stderr) = await RunAsync(HcPath, ["get", LocalTerminal(terminal)], limit.Token);
             return StateOf(stdout, stderr);
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException || (e is OperationCanceledException && !ct.IsCancellationRequested)) { return HerdrState.Unknown; }
