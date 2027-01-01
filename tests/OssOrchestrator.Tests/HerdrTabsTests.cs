@@ -162,6 +162,34 @@ public class HerdrTabsTests
     }
 
     [Fact]
+    public void A_herdr_profile_is_full_when_its_tabs_reach_the_limit()
+    {
+        var profile = Profile();
+        profile.MaxLiveSessions = 2;
+        var tab = new CloudDoc { Herdr = true, ProfileId = profile.Id };
+        // A managed session left from before the profile got its space takes no tab slot.
+        var managed = new CloudDoc { Managed = true, ProfileId = profile.Id };
+
+        Assert.True(ManagedAgents.UsesHerdr(profile));
+        Assert.True(ManagedAgents.HasFreeSlot(profile, [tab, managed, managed]));
+        Assert.False(ManagedAgents.HasFreeSlot(profile, [tab, tab]));
+    }
+
+    [Fact]
+    public void A_session_taken_over_by_a_herdr_profile_is_a_tab_session_not_a_managed_one()
+    {
+        var profile = Profile();
+        var session = ManagedAgents.NewHerdrSession(profile, "/work/e2e-dotnet-7");
+
+        // A managed session of a profile with a Herdr space is ended by the next pass, which left the issue without a session.
+        Assert.True(session is { Local: true, Herdr: true, Managed: false });
+        Assert.Equal(profile.Id, session.ProfileId);
+        Assert.Equal("/work/e2e-dotnet-7", session.Worktree);
+        Assert.StartsWith("herdr-", session.Id);
+        Assert.Equal(1, ManagedAgents.HerdrCount(profile, [session]));
+    }
+
+    [Fact]
     public void A_herdr_space_cannot_be_combined_with_a_host()
     {
         var profile = new OssOrchestrator.Web.Data.AgentProfileDoc

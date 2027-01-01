@@ -213,6 +213,85 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         finally { orc.Claims.Release(); }
     }
 
+    /// <summary>The record of a session that runs in a Herdr tab. The worker reports through the MCP server.</summary>
+    public static CloudDoc NewHerdrSession(AgentProfileDoc profile, string worktree) => new()
+    {
+        Id = $"herdr-{Guid.NewGuid():N}",
+        Local = true,
+        Herdr = true,
+        ProfileId = profile.Id,
+        Worktree = worktree,
+        CreatedAt = DateTimeOffset.UtcNow,
+    };
+
+    /// <summary>
+    /// <see cref="TakeOverAsync"/> for a profile with a Herdr space: opens an fx tab on the issue with the worker prompt
+    /// and the handover note. The caller holds <see cref="OrcContext.Claims"/>. A worktree made here is removed when the
+    /// tab does not open; its branch and a reused worktree are kept, since they can hold the earlier session's work.
+    /// </summary>
+    private async Task<(CloudDoc? Session, string Error)> TakeOverInHerdrAsync(AgentProfileDoc profile, RepoDoc settings, HostTarget target, int issue, string key, PrInfo? pr, CancellationToken ct)
+    {
+        // An earlier session of another profile can have left the branch checked out in its own folder.
+        var path = await GitWorktree.FindAsync(target, issue, ct) ?? GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, issue);
+        var session = NewHerdrSession(profile, path);
+        await orc.Local.WaitAsync(ct);
+        try
+        {
+            var local = await orc.Store.LoadLocalAsync();
+            local.Sessions[key] = session;
+            await orc.Store.SaveLocalAsync(local);
+        }
+        finally { orc.Local.Release(); }
+        var created = false;
+        string error;
+        try
+        {
+            if (!(await target.ExistsAsync(path, ct)).Exists)
+            {
+                var (added, addError) = await GitWorktree.AddAsync(target, profile.Pwd, settings.Repo, issue, ct);
+                if (!added) throw new InvalidOperationException($"could not create the worktree: {(addError.Length == 0 ? "git gave no reason" : addError)}");
+                created = true;
+            }
+            var task = $"{LocalWork.Prompt(settings, issue, path)}\n\n{CloudSessions.HandoverNote(issue, pr)}";
+            var (opened, tabOrError, terminal) = await HerdrTabs.OpenAsync(profile, settings.Repo, issue, path, task, ct);
+            if (!opened) throw new InvalidOperationException(tabOrError);
+            session.HerdrTab = tabOrError.Length == 0 ? null : tabOrError;
+            session.HerdrTerminal = terminal.Length == 0 ? null : terminal;
+            error = "";
+        }
+        catch (Exception e) when (e is not OperationCanceledException) { error = e.Message; }
+        if (error.Length > 0)
+        {
+            await orc.ForgetAsync(key);
+            if (created) await GitWorktree.RemoveAsync(target, path, issue, deleteBranch: false, CancellationToken.None);
+            return (null, error);
+        }
+        // The tab runs now: failing to note its id must not undo the move, or the issue would have a tab and no session.
+        try
+        {
+            await orc.Local.WaitAsync(ct);
+            try
+            {
+                var local = await orc.Store.LoadLocalAsync();
+                if (local.Sessions.TryGetValue(key, out var saved))
+                {
+                    saved.HerdrTab = session.HerdrTab;
+                    saved.HerdrTerminal = session.HerdrTerminal;
+                    await orc.Store.SaveLocalAsync(local);
+                    session = saved;
+                }
+            }
+            finally { orc.Local.Release(); }
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            await log.WriteLineAsync($"{DateTime.Now:T} opened a Herdr tab for {key} but could not save its id: {e.Message}");
+        }
+        orc.Changed();
+        await log.WriteLineAsync($"{DateTime.Now:T} opened a Herdr tab in {profile.HerdrSpace} for local agent {profile.Name} to take over {key} in {path}");
+        return (session, "");
+    }
+
     /// <summary>The sessions a Herdr-tab profile runs now.</summary>
     public static int HerdrCount(AgentProfileDoc profile, IEnumerable<CloudDoc> sessions) =>
         sessions.Count(s => s.Herdr && s.ProfileId == profile.Id);
@@ -236,15 +315,7 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             finally { orc.Local.Release(); }
 
             var target = HostTarget.FromProfile(profile, settings.Folder);
-            var claimed = await orc.ClaimAsync(settings, null, n => new CloudDoc
-            {
-                Id = $"herdr-{Guid.NewGuid():N}",
-                Local = true,
-                Herdr = true,
-                ProfileId = profile.Id,
-                Worktree = GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, n),
-                CreatedAt = DateTimeOffset.UtcNow,
-            }, ct);
+            var claimed = await orc.ClaimAsync(settings, null, n => NewHerdrSession(profile, GitWorktree.PathOnHost(target, profile.Pwd, settings.Repo, n)), ct);
             if (claimed is not int issue)
             {
                 await log.WriteLineAsync($"{DateTime.Now:T} local agent {profile.Name}: no free issue in {settings.Repo}");
@@ -294,8 +365,12 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
         finally { orc.Claims.Release(); }
     }
 
+    /// <summary>True when the profile opens its sessions as tabs of a Herdr space, not as fx processes the agent runs.</summary>
+    public static bool UsesHerdr(AgentProfileDoc profile) => !string.IsNullOrWhiteSpace(profile.HerdrSpace);
+
+    /// <summary>A profile with a Herdr space counts its tabs, any other its managed sessions.</summary>
     public static bool HasFreeSlot(AgentProfileDoc profile, IEnumerable<CloudDoc> sessions) =>
-        sessions.Count(s => s.Managed && s.ProfileId == profile.Id) < profile.LiveLimit;
+        (UsesHerdr(profile) ? HerdrCount(profile, sessions) : sessions.Count(s => s.Managed && s.ProfileId == profile.Id)) < profile.LiveLimit;
 
     public async Task<bool> HasFreeSlotAsync(AgentProfileDoc profile, CancellationToken ct)
     {
@@ -325,6 +400,11 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
                 return $"local agent {profile.Name} has no free slot";
         }
         finally { orc.Local.Release(); }
+        if (UsesHerdr(profile))
+        {
+            if (AgentBackend.IsOpenCode(profile)) return $"local agent {profile.Name} has a Herdr space, which runs fx, not opencode";
+            if (!string.IsNullOrWhiteSpace(profile.Host)) return $"local agent {profile.Name} has a Herdr space, which cannot be combined with a host";
+        }
         var target = HostTarget.FromProfile(profile, settings.Folder);
         if (!target.IsRemote)
         {
@@ -339,8 +419,9 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
     }
 
     /// <summary>
-    /// Starts an fx session of the profile on an issue another session worked on. It reuses the issue's worktree when
-    /// one is left. Returns the session record, or the reason it did not start, in which case nothing is kept.
+    /// Starts an fx session of the profile on an issue another session worked on: a managed one, or a tab for a profile
+    /// with a Herdr space. It reuses the issue's worktree when one is left. Returns the session record, or the reason
+    /// it did not start, in which case nothing is kept.
     /// </summary>
     public async Task<(CloudDoc? Session, string Error)> TakeOverAsync(AgentProfileDoc profile, RepoDoc settings, int issue, CancellationToken ct, PrInfo? pr = null)
     {
@@ -350,6 +431,8 @@ public sealed class ManagedAgents(OrcContext orc, string? mcpUrl, TextWriter log
             if (await CannotTakeOverAsync(profile, settings, ct) is { } reason) return (null, reason);
             var target = HostTarget.FromProfile(profile, settings.Folder);
             var key = LocalDoc.Key(settings.Repo, issue);
+            // A managed session of a profile with a Herdr space is ended by the next pass, so such a profile takes over in a tab.
+            if (UsesHerdr(profile)) return await TakeOverInHerdrAsync(profile, settings, target, issue, key, pr, ct);
             var remotePort = target.IsRemote ? await AllocateRemotePortAsync(target, key) : null;
             var session = NewSession(profile, settings, target, issue, remotePort);
             // An earlier session of another profile can have left the branch checked out in its own folder.

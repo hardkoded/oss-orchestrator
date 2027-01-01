@@ -467,7 +467,9 @@
                         var settings = config?.Repos.FirstOrDefault(x => x.Repo == repo);
                         var ignored = settings?.Ignored.Contains(i.Number) ?? i.Ignored;
                         var tags = new List<(string Key, string Text)>();
-                        if (i.InProgress) { tags.Add(("session", "In a session")); }
+                        // The label can outlive its session (a lost or ended one). Then nothing works on the issue and nothing takes it.
+                        var tracked = state?.Sessions.Any(x => x.Repo == repo && x.Issue == i.Number) ?? false;
+                        if (i.InProgress) { tags.Add(tracked ? ("session", "In a session") : ("session orphan", "In progress, no session")); }
                         if (i.Blocked) { tags.Add(("parked", "Parked")); }
                         if (i.Assigned) { tags.Add(("assigned", "Assigned")); }
                         if (ignored) { tags.Add(("ignored", "Ignored")); }
@@ -480,7 +482,7 @@
                                 <span class="chips">
                                     @if (i.TopPriority) { <span class="chip warn">▲ Top priority</span> }
                                     @if (i.TopPriority && free && (settings is { Paused: true } or { Auto: false })) { <span class="chip warn">repo takes no new issues</span> }
-                                    @foreach (var t in tags) { <span class="chip">@t.Text</span> }
+                                    @foreach (var t in tags) { <span class="chip @(t.Key.EndsWith(" orphan") ? "warn" : null)">@t.Text</span> }
                                 </span>
                             </a>
                             <span class="actions">

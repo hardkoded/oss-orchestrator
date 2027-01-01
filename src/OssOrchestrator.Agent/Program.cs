@@ -872,7 +872,7 @@ async Task LaunchManagedAsync(ConfigDoc config)
                 await orc.ForgetAsync(old.Key);
                 await log.WriteLineAsync($"{DateTime.Now:T} forgot {old.Key}: local agent {profile.Name} now opens Herdr tabs (worktree kept{(old.Doc.Worktree is null ? "" : $" at {old.Doc.Worktree}")})");
             }
-            await FillHerdrTabsAsync(profile, repo);
+            await FillHerdrTabsAsync(profile, repo, reserved);
             continue;
         }
         var existing = byProfile.GetValueOrDefault(profile.Id) ?? [];
@@ -922,7 +922,7 @@ async Task LaunchManagedAsync(ConfigDoc config)
 
 // A Herdr-tab profile has no process to keep: its sessions are plain local ones that end like a hand-started one.
 // All that is left is to open tabs for the free slots, one launch at a time, stopping at the first failure.
-async Task FillHerdrTabsAsync(AgentProfileDoc profile, RepoDoc repo)
+async Task FillHerdrTabsAsync(AgentProfileDoc profile, RepoDoc repo, Dictionary<string, int> reserved)
 {
     if (!profile.Enabled || repo.Paused) return;
     if (AgentBackend.IsOpenCode(profile))
@@ -941,6 +941,10 @@ async Task FillHerdrTabsAsync(AgentProfileDoc profile, RepoDoc repo)
     try { open = ManagedAgents.HerdrCount(profile, (await db.LoadLocalAsync()).Sessions.Values); }
     finally { orc.Local.Release(); }
     var slots = Math.Max(profile.LiveLimit - open, 0);
+    // Slots that queued moves wait for are not filled with new issues.
+    var held = Math.Min(slots, reserved.GetValueOrDefault(repo.Repo));
+    if (held > 0) reserved[repo.Repo] -= held;
+    slots -= held;
     if (slots == 0) return;
     if (dryRun)
     {
