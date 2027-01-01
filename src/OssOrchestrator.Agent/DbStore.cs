@@ -305,7 +305,7 @@ public interface IConfigStore
     Task SaveLocalAsync(LocalDoc doc);
 }
 
-public sealed class DbStore(Container config, Container commands, Container state, Container events) : IConfigStore
+public sealed class DbStore(Container config, Container commands, Container state, Container events) : IConfigStore, ITelegramStore
 {
     public static DbStore Connect(string endpoint, string key)
     {
@@ -391,6 +391,23 @@ public sealed class DbStore(Container config, Container commands, Container stat
     }
 
     public Task MarkCommandAsync(CommandDoc cmd) => commands.UpsertItemAsync(cmd, new PartitionKey(cmd.Id));
+
+    /// <summary>Queues a command the agent itself received, from Telegram. The dashboard writes its own.</summary>
+    public Task QueueCommandAsync(CommandDoc cmd) => Retry.WriteAsync(() => commands.UpsertItemAsync(cmd, new PartitionKey(cmd.Id)));
+
+    public async Task<TelegramDoc> LoadTelegramAsync()
+    {
+        try
+        {
+            return (await state.ReadItemAsync<TelegramDoc>("telegram", new PartitionKey("telegram"))).Resource;
+        }
+        catch (CosmosException e) when (e.StatusCode == HttpStatusCode.NotFound)
+        {
+            return new TelegramDoc();
+        }
+    }
+
+    public Task SaveTelegramAsync(TelegramDoc doc) => Retry.WriteAsync(() => state.UpsertItemAsync(doc, new PartitionKey(doc.Id)));
 
     public Task PutStateAsync(StateDoc snapshot) => state.UpsertItemAsync(snapshot, new PartitionKey(snapshot.Id));
 

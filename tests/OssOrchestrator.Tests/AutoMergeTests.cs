@@ -56,6 +56,22 @@ public class AutoMergeTests
         Assert.Equal("its checks are not all green",
             Reason(pr => pr["commits"]!["nodes"]![0]!["commit"]!["statusCheckRollup"]!["contexts"]!["nodes"]![0] = JsonNode.Parse(check)));
 
+    [Theory]
+    [InlineData("labels", "{\"nodes\":[]}", true)]
+    [InlineData("comments", "{\"nodes\":[]}", true)]
+    [InlineData("comments", "{\"nodes\":[{\"body\":\"Looks odd\",\"createdAt\":\"2026-01-04T00:00:00Z\",\"author\":{\"login\":\"other\",\"__typename\":\"User\"}}]}", true)]
+    [InlineData("isDraft", "true", false)]
+    [InlineData("mergeable", "\"CONFLICTING\"", false)]
+    [InlineData("author", "{\"login\":\"other\"}", false)]
+    [InlineData("reviewDecision", "\"CHANGES_REQUESTED\"", false)]
+    [InlineData("reviewThreads", "{\"totalCount\":1,\"nodes\":[{\"isResolved\":false}]}", false)]
+    public void A_merge_the_user_asked_for_needs_no_label_or_marker_but_every_other_check(string field, string value, bool merged)
+    {
+        var answer = Ready();
+        answer["data"]!["repository"]!["pullRequest"]![field] = JsonNode.Parse(value);
+        Assert.Equal(merged, AutoMerge.Refusal(JsonSerializer.SerializeToElement(answer), byUser: true).Reason is null);
+    }
+
     [Fact]
     public void Copilot_must_have_reviewed_the_head_when_required()
     {

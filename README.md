@@ -103,6 +103,26 @@ The dashboard's Repos tab has a **Sleeping** box: a switch, the days that are al
 
 Paused repos are not merged, as always.
 
+## Telegram
+
+With `ORC_TELEGRAM_TOKEN` (a bot token from @BotFather) and `ORC_TELEGRAM_CHAT_ID` set for the agent, it tells you in Telegram what needs you, one message each:
+
+- **Needs an answer**: a session asked a question. A local agent's question is in the message; a cloud worker asks in its session, so the message links to it.
+- **Needs approval**: a help request waits. The message has Approve and Decline buttons.
+- **Ready to merge**: a session's PR is green, not a draft, and waits for you. Sent again each time it gets ready after a push. The **Merge** button squash-merges it at the commit that was checked, if the PR is yours, targets the default branch, and has no conflicts, requested changes, unresolved threads or red checks. The worker's `ready-to-merge` label is not needed, and a person's comment does not hold it: you decided.
+- **Not getting fixed**: a session's PR has had failed checks or conflicts for 2 hours.
+- **May be stuck**: a session has worked for 10 hours and has no PR, as on the dashboard.
+
+A reply to one of these messages is sent to its session, like the message box of the dashboard, and the bot says whether it arrived. `/park` or `/release` as a reply parks or releases the issue, like the buttons of the dashboard. `/status` lists what waits for you, and `/pause` and `/resume` pause and resume all repos.
+
+The bot also says when a local agent profile was turned off because its sessions were stuck, and when a queued move to local failed. Nothing is sent while the sleeping schedule applies: when it ends, the bot lists the PRs merged meanwhile, then what still waits for you.
+
+A message that is not a reply goes to Claude: a Claude Code session on the agent's machine (`claude -p` with the `~/.claude-personal` login, started in `~/Code` or in `ORC_TELEGRAM_CLAUDE_DIR`), and its answer comes back as a message. The next message continues the same conversation, and `/new` starts a new one. One message is answered at a time, and a turn is stopped after 30 minutes.
+
+That session can look and not touch. It reads the files under its folder, runs the shell commands Claude Code knows to be read-only plus `git log`, `diff`, `show`, `status` and `blame` and the `gh` commands that list or view PRs, issues, runs and repos, and reads the web. Everything else is refused, because nobody is at a terminal to approve it: it cannot write, edit or delete a file (no Write or Edit tool, no redirect, no script, no `--output`), run any other command, commit or push, or change anything on GitHub, and it loads no MCP server and no project settings. `ORC_TELEGRAM_CLAUDE_ALLOW` adds permission rules, separated by commas (for example `Bash(gh pr merge:*)`), and `ORC_TELEGRAM_CLAUDE=off` leaves Claude out; a message that is not a reply is then the answer when exactly one question waits.
+
+To find the chat id, set only the token, start the agent and write anything to the bot: it answers with the id. Only that chat is told and listened to. The token and the chat id stay on the agent's machine; the web app does not use them.
+
 ## Waiting on another issue or PR
 
 A worker that cannot go on until other issues or PRs of the same repo are done posts one comment with a marker `<!-- orc:blocked-by #123 -->` for each one, then adds the `waiting-on` label. Only the newest such comment counts. Only comments by the worker's own login count. If the worker posts the comment but misses the label, the agent adds `waiting-on` and removes `needs-answer`. This happens only when the comment is newer than the start of the session, the last question and the end of the last wait. While the label is on, the dashboard lists the session under the session of its first open blocker (or under "Waiting on others" when that blocker has no session) and names its other open blockers, and it does not hold a work slot or count toward max sessions. When every blocker is merged, completed or closed, the agent tells the worker to continue and removes the label.

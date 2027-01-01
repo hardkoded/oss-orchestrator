@@ -180,6 +180,22 @@ public sealed class GitHub
         }
     }
 
+    /// <summary>
+    /// Squash-merges one PR because the user asked for it. The worker's label and marker are not needed, the other
+    /// checks of <see cref="AutoMerge"/> are: it is the user's, green, without conflicts, requested changes or
+    /// unresolved threads. Returns what happened, for the user to read.
+    /// </summary>
+    public async Task<string> MergeByUserAsync(string folder, string repo, int number, bool dryRun, CancellationToken ct)
+    {
+        using var answer = JsonDocument.Parse(await RunAsync(folder, ct, "api", "graphql", "-f", $"query={AutoMerge.Query}",
+            "-F", "owner={owner}", "-F", "name={repo}", "-F", $"number={number}"));
+        var (reason, head) = AutoMerge.Refusal(answer.RootElement, byUser: true);
+        if (reason is not null) return $"did not merge {repo} PR #{number}: {reason}";
+        if (dryRun) return $"dry run: would merge {repo} PR #{number}";
+        await RunAsync(folder, ct, "pr", "merge", $"{number}", "--squash", "--match-head-commit", head);
+        return $"merged {repo} PR #{number}";
+    }
+
     private readonly HashSet<(string Folder, string Repo, int Number)> unlabeled = [];
 
     /// <summary>Marks a PR merged during the user's sleep, for the dashboard's review tab. A failure only leaves the PR out of the tab.</summary>

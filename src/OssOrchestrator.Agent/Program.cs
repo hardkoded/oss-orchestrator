@@ -30,6 +30,8 @@ var nudgeEvery = TimeSpan.FromMinutes(30);
 var conflictSweepPending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 // The GitHub events that woke this pass, so a merged PR triggers a conflict sweep of its repo (see below).
 IReadOnlyList<EventDoc> wakeEvents = [];
+// Whether the last pass ran while the user slept, so the first one after it can say what was merged meanwhile.
+var wasSleeping = false;
 // "repo#issue" -> when a comment message last failed to reach its session, so an unreachable one is retried after nudgeEvery, not every pass.
 var commentTried = new Dictionary<string, DateTimeOffset>();
 // "repo#issue" of workers already told their blockers are done, whose waiting-on label could not be removed yet. They are not told twice.
@@ -90,6 +92,15 @@ catch (Exception e)
 var managed = new ManagedAgents(orc, mcpUrl, log);
 var helpHost = new HelpHost(orc, log, SendToSessionAsync);
 var helpDesk = new HelpDesk(helpHost);
+// Not critical: without ORC_TELEGRAM_TOKEN the dashboard is the only way to answer.
+var telegram = TelegramBot.FromEnvironment(db, log);
+if (telegram is not null)
+{
+    _ = telegram.RunAsync(CancellationToken.None);
+    await log.WriteLineAsync(telegram.HasChat
+        ? $"{DateTime.Now:T} Telegram: questions and approvals go to the chat in ORC_TELEGRAM_CHAT_ID"
+        : $"{DateTime.Now:T} Telegram: ORC_TELEGRAM_CHAT_ID is not set. Write to the bot to learn the chat id");
+}
 
 while (true)
 {
@@ -124,6 +135,7 @@ while (true)
                 "block_session" => await BlockSessionAsync(config, cmd, dryRun, orc, managed, log),
                 "release" => await ReleaseAsync(config, cmd, dryRun, orc, managed, log),
                 "message" => await MessageAsync(config, cmd),
+                "merge" => await MergeAsync(config, cmd),
                 "to_cloud" => await ToCloudAsync(config, cmd.Repo, cmd.Issue),
                 "to_local" => await ToLocalAsync(config, cmd.Repo, cmd.Issue),
                 "help_approve" or "help_decline" => HelpDesk.Decide(config, cmd, cmd.Type == "help_approve"),
@@ -136,6 +148,8 @@ while (true)
             cmd.Processed = true;
             cmd.Result = result;
             await db.MarkCommandAsync(cmd);
+            // The user sent it from Telegram, so the result goes back there.
+            if (cmd.By == TelegramBot.Sender && telegram is not null) await telegram.SayAsync(result);
         }
 
         // Local agents the orchestrator runs itself: start one per enabled profile that has no session, and
@@ -791,6 +805,14 @@ while (true)
         };
         // A state built without the last one would blank what that one still knows.
         if (!lastUnread) await db.PutStateAsync(snapshot);
+        // The user sleeps: what still waits when they wake is told then.
+        if (telegram is not null && !lastUnread && !sleeping)
+        {
+            if (wasSleeping && snapshot.SleptMerged.Count > 0)
+                await telegram.SayAsync($"Merged while you slept:\n{string.Join('\n', snapshot.SleptMerged.Select(p => $"{p.Repo} #{p.Number}: {p.Title}\n{p.Url}"))}");
+            await telegram.NotifyAsync(snapshot.Sessions);
+        }
+        wasSleeping = sleeping;
         await log.WriteLineAsync($"{DateTime.Now:T} pass done: running={running} ready={ready} planned={plan.Count} errors={errors.Count}");
 
         // History comes after the state, so a failure here never delays or loses a pass.
@@ -1099,6 +1121,21 @@ async Task<string> MessageAsync(ConfigDoc config, CommandDoc cmd)
     }
 }
 
+// Merges a PR because the user pressed Merge in Telegram. Failures become the command's result, which is said back there.
+async Task<string> MergeAsync(ConfigDoc config, CommandDoc cmd)
+{
+    var repo = config.Repos.FirstOrDefault(r => r.Repo == cmd.Repo);
+    if (repo is null) return $"unknown repo {cmd.Repo}";
+    if (cmd.Value is not { ValueKind: System.Text.Json.JsonValueKind.Number } value || !value.TryGetInt32(out var pr)) return "missing PR number";
+    try
+    {
+        var result = await github.MergeByUserAsync(repo.Folder, repo.Repo, pr, dryRun, CancellationToken.None);
+        await log.WriteLineAsync($"{DateTime.Now:T} {result} (asked from Telegram)");
+        return result;
+    }
+    catch (Exception e) { return $"could not merge {repo.Repo} PR #{pr}: {e.Message}"; }
+}
+
 // Types a message into a Herdr session's tab, only while an agent is in it: after fx ends the tab is a shell that would run the text.
 async Task<bool> TypeIntoHerdrTabAsync(CloudDoc doc, string text)
 {
@@ -1169,6 +1206,7 @@ async Task CheckStuckAsync(ConfigDoc config, List<SessionInfo> shown, IReadOnlyD
         await db.DisableAgentProfileAsync(profileId);
         forcedMoves.Remove(profileId);
         await log.WriteLineAsync($"{DateTime.Now:T} turned off the local agent profile of {key}: two of its sessions in a row were stuck. Turn it on again in the Agents tab.");
+        if (telegram is not null) await telegram.SayAsync($"Turned off the local agent profile of {key}: two of its sessions in a row were stuck. Turn it on again in the dashboard's Agents tab.");
     }
 }
 
@@ -1280,6 +1318,7 @@ async Task MoveQueuedAsync(ConfigDoc config, List<SessionInfo> shown, IReadOnlyS
         {
             now.LocalQueuedAt = null;
             now.LocalMoveError = result;
+            if (telegram is not null) await telegram.SayAsync($"The queued move of {LocalDoc.Key(repo.Repo, n)} to local failed: {result}");
         }
         await db.SaveConfigAsync(config);
         if (!now.Local) continue;

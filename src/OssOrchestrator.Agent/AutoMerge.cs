@@ -36,8 +36,12 @@ public static class AutoMerge
         }
         """;
 
-    /// <summary>Why the PR of a <see cref="Query"/> answer is not merged, or null and the commit to merge.</summary>
-    public static (string? Reason, string Head) Refusal(JsonElement answer, bool requireCopilotReview = false, bool sleeping = false)
+    /// <summary>
+    /// Why the PR of a <see cref="Query"/> answer is not merged, or null and the commit to merge. With
+    /// <paramref name="byUser"/> the user asked for this merge, so the label and the marker do not apply and a person
+    /// who wrote on it does not hold it: the user read that.
+    /// </summary>
+    public static (string? Reason, string Head) Refusal(JsonElement answer, bool requireCopilotReview = false, bool sleeping = false, bool byUser = false)
     {
         var data = answer.GetProperty("data");
         var viewer = data.GetProperty("viewer").GetProperty("login").GetString();
@@ -47,14 +51,14 @@ public static class AutoMerge
         (string?, string) No(string reason) => (reason, head);
 
         if (Login(pr) != viewer) return No("someone else opened it");
-        if (!sleeping && !Nodes(pr, "labels").Any(l => Text(l, "name") == Label)) return No($"it has no {Label} label");
+        if (!sleeping && !byUser && !Nodes(pr, "labels").Any(l => Text(l, "name") == Label)) return No($"it has no {Label} label");
         if (pr.GetProperty("isDraft").GetBoolean()) return No("it is a draft");
         if (pr.GetProperty("isCrossRepository").GetBoolean()) return No("it comes from a fork");
         if (Text(pr, "baseRefName") != Text(repo.GetProperty("defaultBranchRef"), "name")) return No("it does not target the default branch");
         if (Text(pr, "mergeable") != "MERGEABLE") return No($"GitHub says {Text(pr, "mergeable")} to mergeable");
         if (Text(pr, "reviewDecision") == "CHANGES_REQUESTED") return No("changes were requested");
 
-        if (!sleeping)
+        if (!sleeping && !byUser)
         {
             // Only the newest marker of the viewer counts: anyone can write a comment.
             var marked = Nodes(pr, "comments")
