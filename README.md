@@ -27,6 +27,10 @@ ln -s "$PWD/skills/orc-worker" ~/.claude-personal/skills/orc-worker
 
 Then run `/orc-worker owner/repo [issue]` in a new session.
 
+## Adding a repo
+
+`/new-repo name [upstream owner/repo]` (the skill in `skills/new-repo`, linked the same way) creates the repo on GitHub, registers the webhook, adds it to the cloud worker's scheduled task, and creates its two cloud scheduled tasks: the daily one that turns upstream commits into issues, and the nightly one that consolidates open issues nobody has started when one PR would solve them together. It gives you the entry to add to the `config` item in Cosmos, since no command adds a repo.
+
 For fx:
 
 ```
