@@ -442,7 +442,7 @@ while (true)
             if (released) await db.SaveConfigAsync(config);
         }
 
-        // A session that waits on a human frees its slot: it asked a question, or its PR is ready or still building (no
+        // A cloud session that waits on a human frees its slot: it asked a question, or its PR is ready or still building (no
         // failed check, no conflict). The slot comes back when the answer arrives or the PR goes red or conflicts again, so the total
         // can go above the limit, but no new issue is taken at config.MaxSessions. A session that waits on another issue or PR does
         // not count there either.
@@ -451,7 +451,9 @@ while (true)
             ? open.FirstOrDefault(p => p.Issue == s.Issue)
             : StaleSessions.LastPr(last.GetValueOrDefault($"{s.Repo}#{s.Issue}")))).ToList();
         var ready = freed.Count(s => s.Status is not ("blocked" or "waiting" or "help-asking" or "helping"));
-        var running = all.Count - freed.Count;
+        // Work slots limit the cloud sessions only. A local session never holds one, and it still counts toward max sessions.
+        var running = all.Count(s => !freed.Contains(s)
+            && Planner.HoldsSlot(config.Repos.FirstOrDefault(r => r.Repo == s.Repo)?.Cloud.GetValueOrDefault(s.Issue.ToString())?.Local ?? false));
 
         // Free the in-progress label when the issue's PR is merged or closed. Only when this pass read both the open
         // and the finished PRs of the repo, so a failed lookup never clears a label by mistake, and never while a session

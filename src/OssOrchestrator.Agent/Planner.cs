@@ -31,7 +31,10 @@ public static class Planner
     public static bool FreesSlot(string sessionStatus, PrInfo? pr) =>
         sessionStatus is "blocked" or "waiting" or "help-asking" or "helping" || pr is { Status: "ready" or "building", IsDraft: false, Mergeable: "MERGEABLE" };
 
-    /// <summary>A session that waits on another issue or PR does not count toward max sessions. Every other session does.</summary>
+    /// <summary>Work slots limit the cloud sessions only: a local session never holds one. Max sessions counts both.</summary>
+    public static bool HoldsSlot(bool local) => !local;
+
+    /// <summary>A session that waits on another issue or PR does not count toward max sessions. Every other session does, local or cloud.</summary>
     public static bool CountsTowardMax(string sessionStatus) => sessionStatus != "waiting";
 
     /// <summary>

@@ -57,6 +57,22 @@ public class PlannerTests
     }
 
     [Fact]
+    public void Only_a_cloud_session_holds_a_work_slot()
+    {
+        Assert.True(Planner.HoldsSlot(local: false));
+        Assert.False(Planner.HoldsSlot(local: true));
+    }
+
+    [Fact]
+    public void Local_sessions_leave_the_work_slots_free_and_still_count_toward_max_sessions()
+    {
+        // Six local sessions: no work slot is used, so the cloud can still take issues, up to max sessions.
+        var input = MultiRepo(slots: 2) with { Running = 0, Total = 6, MaxSessions = 7 };
+        Assert.Single(Planner.Plan(input));
+        Assert.Empty(Planner.Plan(input with { Total = 7 }));
+    }
+
+    [Fact]
     public void Freed_sessions_in_the_total_still_count_toward_max_sessions()
     {
         var input = MultiRepo(slots: 10) with { Running = 5, Total = 11, MaxSessions = 12 };
