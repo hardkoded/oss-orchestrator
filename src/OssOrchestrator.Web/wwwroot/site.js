@@ -6,7 +6,7 @@
     var toast = document.getElementById("toast");
     var sheet = document.getElementById("sheet");
     var filters = { q: "", repo: "all", state: "free" };
-    var busyOpen = false, posting = 0, sending = Promise.resolve(), openedHere = false, touched = 0, poll, toastTimer, pointer;
+    var busyOpen = false, posting = 0, sending = Promise.resolve(), openedHere = false, started = false, touched = 0, poll, toastTimer, pointer;
 
     function all(selector, root) { return Array.prototype.slice.call((root || document).querySelectorAll(selector)); }
 
@@ -51,8 +51,8 @@
             var control = document.getElementById(id);
             if (control.value !== filters[id]) control.value = filters[id];
         });
-        var text = filters.q.trim().toLowerCase(), shown = 0;
-        all(".issue").forEach(function (row) {
+        var text = filters.q.trim().toLowerCase(), shown = 0, rows = all(".issue");
+        rows.forEach(function (row) {
             var match = (filters.repo === "all" || row.dataset.repo === filters.repo)
                 && (filters.state === "all" || row.dataset.state.split(" ").indexOf(filters.state) >= 0)
                 && row.querySelector(".pick").textContent.toLowerCase().indexOf(text) >= 0;
@@ -60,14 +60,23 @@
             if (match) shown++;
         });
         document.getElementById("none").hidden = shown > 0;
+        document.getElementById("count").textContent = shown + " of " + rows.length + (rows.length === 1 ? " issue" : " issues");
     }
 
     function render() {
         var at = route();
+        var moved = document.body.dataset.view !== at.view;
         document.body.dataset.view = at.view;
         all("[data-tab]").forEach(function (tab) {
-            if (tab.dataset.tab === at.view) tab.setAttribute("aria-current", "page"); else tab.removeAttribute("aria-current");
+            if (tab.dataset.tab !== at.view) return tab.removeAttribute("aria-current");
+            tab.setAttribute("aria-current", "page");
+            // The phone's bar scrolls sideways: the chosen view comes into sight, but a refresh leaves the bar where the reader put it.
+            if (phone.matches && (moved || !started)) tab.parentElement.scrollLeft = tab.offsetLeft - (tab.parentElement.clientWidth - tab.offsetWidth) / 2;
         });
+        started = true;
+        // The browser tab tells how many sessions wait for the reader.
+        var needs = Number(document.getElementById("app").dataset.needs) || 0;
+        document.title = (needs ? "(" + needs + ") " : "") + "OSS Orchestrator";
 
         var cards = all(".detail .card");
         var card = cards.find(function (c) { return c.dataset.key === at.key; });

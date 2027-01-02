@@ -5,6 +5,9 @@
 body { margin:0; background:var(--plane); color:var(--ink); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; overflow-wrap:anywhere; }
 a { color:var(--link); text-decoration:none; }
 button, .button, input, select { font:inherit; font-size:13px; min-height:32px; border:1px solid var(--ring); border-radius:8px; background:var(--surface); color:var(--ink); padding:0 12px; }
+textarea { display:block; width:100%; font:inherit; font-size:13px; border:1px solid var(--ring); border-radius:8px; background:var(--surface); color:var(--ink); padding:8px 12px; resize:vertical; }
+input[type=checkbox] { min-height:0; width:16px; height:16px; padding:0; flex:none; accent-color:var(--button); }
+label.check { display:flex; align-items:center; gap:8px; font-size:13px; }
 button, .button { cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px; white-space:nowrap; }
 button:disabled { cursor:default; opacity:.55; }
 .primary { background:var(--button); border-color:var(--button); color:#fff; font-weight:600; }
@@ -33,20 +36,34 @@ ul, ol { list-style:none; margin:0; padding:0; }
 main { min-width:0; }
 .pane { display:none; }
 body[data-view=sessions] [data-pane=sessions], body[data-view=backlog] [data-pane=backlog], body[data-view=activity] [data-pane=activity], body[data-view=slept] [data-pane=slept], body[data-view=history] [data-pane=history], body[data-view=agents] [data-pane=agents] { display:block; }
-.agentform { display:grid; gap:8px; padding:14px; background:var(--surface); border-bottom:1px solid var(--line); }
-.agentform h3 { margin:0; font-size:13px; }
+/* The fields sit side by side where there is room, so a profile fits on one screen. */
+.agentform { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:10px 12px; align-items:end; padding:4px 14px 14px; }
 .agentform label { display:grid; gap:2px; font-size:12px; color:var(--muted); }
-.agentform label.check { display:flex; align-items:center; gap:8px; color:var(--ink); font-size:13px; }
-.agentform input[type=checkbox] { min-height:0; width:16px; height:16px; }
+.agentform label.check { display:flex; color:var(--ink); font-size:13px; }
+.agentform .wide, .formactions { grid-column:1 / -1; }
+.formactions { display:flex; gap:8px; }
+.formactions .primary { min-width:120px; }
+.help, .agentnew { background:var(--surface); border-bottom:1px solid var(--line); }
+.help summary { font-weight:400; }
+.help summary span { color:var(--link); }
+.help p { margin:0; padding:0 14px 14px; max-width:80ch; }
+.agentnew summary { color:var(--link); }
+.agentcard summary { padding:8px 0; font-weight:400; color:var(--link); width:fit-content; }
+.agentcard p { margin:2px 0; }
+.chip.on { border-color:var(--ready); }
+.chip.on::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--ready); }
 .agentcard { background:var(--surface); border-bottom:1px solid var(--line); padding:14px; }
 /* An agent card is also a .card, whose sticky, self-scrolling box is for the detail panel. It must flow with the page, and
    two classes are needed: the plain .card rule comes later in this file and would win a one-class selector. */
 .card.agentcard { position:static; max-height:none; overflow:visible; }
 .agentcard h3 { margin:0 0 4px; font-size:14px; }
-.agentcard .agentform { padding:0; border-bottom:0; }
+.agentcard .agentform { padding:4px 0 0; }
 .messageform { display:flex; gap:8px; margin-top:12px; }
+.question + .messageform { margin-top:8px; }
 .messageform input { flex:1; min-width:0; }
-.transcript { white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow:auto; font-size:12px; background:var(--plane); border:1px solid var(--line); border-radius:8px; padding:8px; margin:8px 0; }
+.transcript { white-space:normal; font-family:ui-monospace,monospace; overflow-wrap:anywhere; max-height:260px; overflow:auto; font-size:12px; background:var(--plane); border:1px solid var(--line); border-radius:8px; padding:8px; margin:8px 0; }
+.txline { white-space:pre-wrap; }
+.txline + .txline { margin-top:6px; }
 .transcript[data-filter=assistant] .txline[data-kind!=assistant] { display:none; }
 .transcript .txline[data-kind=legacy] { display:none; }
 .txfilterwrap { display:flex; gap:6px; align-items:center; font-size:12px; color:var(--muted); }
@@ -63,6 +80,18 @@ body[data-view=repos] main { display:none; }
 .switch i::after { content:""; display:block; width:18px; height:18px; border-radius:50%; background:#fff; transition:translate .15s; }
 .switch[aria-checked=true] i { background:var(--button); }
 .switch[aria-checked=true] i::after { translate:16px; }
+.sleep { justify-items:stretch; }
+.days { display:grid; grid-template-columns:repeat(7,1fr); gap:3px; }
+.day { position:relative; display:grid; }
+.day input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
+.day span { display:grid; place-items:center; min-height:28px; border:1px solid var(--ring); border-radius:6px; font-size:12px; color:var(--muted); }
+.day input:checked + span { background:var(--button); border-color:var(--button); color:#fff; font-weight:600; }
+.day input:focus-visible + span { outline:2px solid var(--link); outline-offset:2px; }
+.day input:disabled + span { opacity:.55; }
+.hours { display:flex; flex-wrap:wrap; gap:10px; }
+.hours label { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); }
+.hours input { width:60px; padding:0 8px; }
+.sleep button { justify-self:start; }
 .mcp code { font-size:12px; overflow-wrap:anywhere; user-select:all; }
 .question { white-space:pre-line; overflow-wrap:anywhere; }
 .stepper { grid-template-columns:1fr auto auto auto; align-items:center; gap:6px; }
@@ -105,12 +134,14 @@ summary { cursor:pointer; padding:14px; font-weight:600; }
 .pick, .outside { flex:1; display:grid; gap:2px; min-width:0; padding:8px 14px; color:var(--ink); }
 a.pick:hover, a.outside:hover { background:var(--hover); }
 .meta { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.asks { font-size:12px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .title { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
 .chips { display:flex; flex-wrap:wrap; gap:4px; }
 .chip { display:inline-flex; align-items:center; gap:4px; justify-self:start; width:fit-content; font-size:12px; border:1px solid var(--ring); border-radius:99px; padding:0 8px; margin:0; }
 .chip.warn { background:var(--tint); border-color:var(--ask); }
 .chip.bad { color:var(--bad); border-color:var(--bad); }
 .go { display:flex; align-items:center; justify-content:center; width:36px; height:36px; flex:none; border:1px solid var(--ring); border-radius:8px; }
+.go.primary { width:auto; gap:6px; padding:0 12px; font-size:13px; white-space:nowrap; }
 .tree { margin-left:22px; border-left:2px solid var(--line); }
 .tree > li { position:relative; padding-left:12px; }
 .tree > li::before { content:""; position:absolute; left:0; top:22px; width:10px; border-top:2px solid var(--line); }
@@ -118,6 +149,7 @@ a.pick:hover, a.outside:hover { background:var(--hover); }
 
 .filters { display:flex; flex-wrap:wrap; gap:8px; padding:12px 14px; position:sticky; top:0; z-index:2; background:var(--plane); }
 .filters input { flex:1; min-width:160px; }
+#count { flex-basis:100%; }
 
 .detail { align-self:stretch; padding:16px; border-left:1px solid var(--line); background:var(--surface); }
 .card { position:sticky; top:16px; max-height:calc(100dvh - 32px); overflow:auto; }
@@ -149,12 +181,19 @@ dialog::backdrop { background:rgba(0,0,0,.5); }
 @media (max-width:719.98px) {
     body { padding-bottom:calc(60px + env(safe-area-inset-bottom)); }
     button, .button, input, select, summary, .nav a { min-height:44px; }
-    input, select { font-size:16px; }
+    input, select, textarea { font-size:16px; }
+    input[type=checkbox] { width:20px; height:20px; }
+    .day span { min-height:44px; font-size:13px; }
     .top { position:sticky; top:0; z-index:5; padding:8px 12px; gap:8px; }
     .top button, .stepper button { min-width:44px; }
     .long { display:none; }
     .nav { position:fixed; left:0; right:0; bottom:0; z-index:10; padding:0 0 env(safe-area-inset-bottom); border-top:1px solid var(--line); border-bottom:0; }
-    .nav a { flex:auto; min-height:56px; padding:0 4px; white-space:nowrap; }
+    /* Seven views do not fit a narrow phone: the bar scrolls sideways, and the script keeps the current one in sight. */
+    .nav { overflow-x:auto; scrollbar-width:none; overscroll-behavior-x:contain; }
+    .nav::-webkit-scrollbar { display:none; }
+    .nav a { flex:1 0 auto; min-height:56px; padding:0 9px; font-size:13px; white-space:nowrap; }
+    .go.primary { padding:0 10px; }
+    .agentform { grid-template-columns:minmax(0,1fr); }
     .layout { display:block; }
     .detail { display:none; }
     .pick, .outside { min-height:56px; }

@@ -111,8 +111,8 @@
             </select>
         </label>
         <label>Live sessions at once <input type="number" name="maxlive" min="1" max="10" required value="@(p?.MaxLiveSessions is > 0 ? p.MaxLiveSessions : 1)" /></label>
-        <label>Herdr space <input name="herdrspace" value="@p?.HerdrSpace" placeholder="optional: open each session as a tab in this Herdr space (machine/name for a space on another machine)" /></label>
-        <label class="check"><input type="checkbox" name="enabled" value="true" checked="@(p?.Enabled ?? true)" /> Enabled — claim work on its own</label>
+        <label class="wide">Herdr space <input name="herdrspace" value="@p?.HerdrSpace" placeholder="optional: open each session as a tab in this Herdr space (machine/name for a space on another machine)" /></label>
+        <label class="check wide"><input type="checkbox" name="enabled" value="true" checked="@(p?.Enabled ?? true)" /> Enabled — claim work on its own</label>
         @if (p is not null) { <input type="hidden" name="id" value="@p.Id" /> }
     }
 
@@ -120,6 +120,9 @@
     {
         var s = n.Session;
         var (url, text) = Primary(n);
+        // The sessions that wait for the reader name their action; the others keep the small arrow.
+        // A help request is approved in the details, so its link stays small.
+        var yours = n.Group is SessionGroup.NeedsAnswer or SessionGroup.ReadyToMerge && !s.HelpAsking;
         <li>
             <div class="row" data-key="@Key(s)">
                 <a class="pick" href="#sessions/@Key(s)">
@@ -128,7 +131,9 @@
                         @if (s.StartedAt is { } started) { <time data-age datetime="@started.ToString("O")">@Elapsed(now - started)</time> }
                     </span>
                     <span class="title">@s.Title</span>
+                    @if (s.Question is { } asked) { <span class="asks">“@asked.Split('\n')[0].Trim()”</span> }
                     <span class="chips">
+                        @if (s.HelpAsking) { <span class="chip warn">asks to run @s.Help on your machine</span> }
                         @if (WaitsOn(n) is { } waits) { <span class="chip">⏸ @waits</span> }
                         @if (n.Blocks > 0) { <span class="chip warn">blocks @n.Blocks</span> }
                         @if (n.InCycle) { <span class="chip bad">⚠ these wait on each other</span> }
@@ -139,7 +144,7 @@
                 </a>
                 @if (url is not null)
                 {
-                    <a class="go" href="@url" target="_blank" rel="noopener" aria-label="@text @Short(s.Repo) #@s.Issue">↗</a>
+                    <a class="go @(yours ? "primary" : null)" href="@url" target="_blank" rel="noopener" aria-label="@text @Short(s.Repo) #@s.Issue">@if (yours) { <span>@text</span> } ↗</a>
                 }
             </div>
             @if (n.Waiting.Count > 0)
@@ -152,6 +157,20 @@
                 </ul>
             }
         </li>
+    }
+
+    async Task MessageForm(SessionStatus s)
+    {
+        var messageWaits = Model.IsPending(s.Repo, s.Issue, "message");
+        var reply = s.Question is not null;
+        <form method="post" asp-page-handler="Message" class="messageform">
+            <input type="hidden" name="repo" value="@s.Repo" />
+            <input type="hidden" name="issue" value="@s.Issue" />
+            <input name="text" maxlength="4000" placeholder="@(reply ? "Reply to the question…" : "Message this session…")" aria-label="@(reply ? "Reply" : "Message") to @Short(s.Repo) #@s.Issue" disabled="@messageWaits" required />
+            <button type="submit" class="@(reply ? "primary" : null)" disabled="@messageWaits">@(messageWaits ? "Waiting for the agent" : reply ? "Send reply" : "Send message")</button>
+        </form>
+        if (s.Herdr) { <p class="sub">The message is typed into the session's Herdr tab while it can be reached, and otherwise kept for the worker to read with get_messages.</p> }
+        else if (s.Local && !s.Managed) { <p class="sub">A local agent reads this with get_messages.</p> }
     }
 
     async Task Group(SessionGroup g)
@@ -181,7 +200,7 @@
     <link rel="stylesheet" href="~/site.css" asp-append-version="true" />
 </head>
 <body data-view="sessions">
-<div id="app">
+<div id="app" data-needs="@needsYou">
     <header class="top">
         <h1>Orchestrator</h1>
         @if (state is not null)
@@ -200,8 +219,9 @@
         }
         else
         {
-            if (paused) { <button form="act" name="cmd" value="resume_all">▶ Resume</button> }
-            if (running) { <button form="act" name="cmd" value="pause_all"><span>❚❚ Pause<span class="long"> new work</span></span></button> }
+            // With both on a phone, the icons alone keep the header on one line.
+            if (paused) { <button form="act" name="cmd" value="resume_all" aria-label="Resume the paused repos">▶ <span class="@(running ? "long" : null)">Resume</span></button> }
+            if (running) { <button form="act" name="cmd" value="pause_all" aria-label="Pause new work">❚❚ <span class="@(paused ? "long" : null)">Pause<span class="long"> new work</span></span></button> }
         }
     </header>
 
@@ -223,7 +243,7 @@
     }
     @if (paused)
     {
-        <p class="banner"><b>Paused.</b> Paused repos start no new sessions. Open sessions continue.</p>
+        <p class="banner"><b>Paused: @(running ? string.Join(", ", config!.Repos.Where(r => r.Paused).Select(r => Short(r.Repo))) : "all repos").</b> No new sessions start there. Open sessions continue.</p>
     }
 
     <nav class="nav" aria-label="Views">
@@ -307,22 +327,22 @@
             {
                 var sleepWaits = Model.IsPending(null, null, "sleep_schedule");
                 var sleep = config.Sleep;
-                string[] dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-                <form method="post" asp-page-handler="Sleep" class="repo">
+                string[] dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+                <form method="post" asp-page-handler="Sleep" class="repo sleep">
                     <b>Sleeping @if (state?.Sleeping == true) { <span class="chip">now</span> }</b>
                     <span class="sub">While you sleep, issues waiting for an answer are parked and PRs that pass their checks are merged (review them in the Slept tab). Times are the agent machine's.</span>
-                    <label><input type="checkbox" name="enabled" value="true" checked="@sleep.Enabled" disabled="@sleepWaits" /> On</label>
-                    <span class="sub">All day on</span>
-                    <span>
+                    <label class="check"><input type="checkbox" name="enabled" value="true" checked="@sleep.Enabled" disabled="@sleepWaits" /> Use the schedule</label>
+                    <span class="sub">Asleep all day on</span>
+                    <span class="days">
                         @for (var d = 0; d < 7; d++)
                         {
-                            <label><input type="checkbox" name="days" value="@d" checked="@sleep.AllDayDays.Contains(d)" disabled="@sleepWaits" /> @dayNames[d]</label>
+                            <label class="day" title="@dayNames[d]"><input type="checkbox" name="days" value="@d" aria-label="@dayNames[d]" checked="@sleep.AllDayDays.Contains(d)" disabled="@sleepWaits" /><span aria-hidden="true">@dayNames[d][..2]</span></label>
                         }
                     </span>
-                    <span class="sub">Other days, from hour and until hour (0-23)</span>
-                    <span>
-                        <input name="start" type="number" min="0" max="23" value="@sleep.NightStart" aria-label="Sleep starts at hour" disabled="@sleepWaits" />
-                        <input name="end" type="number" min="0" max="23" value="@sleep.NightEnd" aria-label="Sleep ends at hour" disabled="@sleepWaits" />
+                    <span class="sub">Other days, asleep between these hours (0–23)</span>
+                    <span class="hours">
+                        <label>from <input name="start" type="number" min="0" max="23" value="@sleep.NightStart" aria-label="Sleep starts at hour" disabled="@sleepWaits" /></label>
+                        <label>until <input name="end" type="number" min="0" max="23" value="@sleep.NightEnd" aria-label="Sleep ends at hour" disabled="@sleepWaits" /></label>
                     </span>
                     <button type="submit" disabled="@sleepWaits">@(sleepWaits ? "Waiting for the agent" : "Save schedule")</button>
                 </form>
@@ -451,6 +471,7 @@
                         <option value="assigned">Assigned</option>
                         <option value="all">All</option>
                     </select>
+                    <span class="sub" id="count" role="status"></span>
                 </div>
                 <ul class="rows">
                     @{
@@ -603,34 +624,44 @@
             </div>
 
             <div class="pane" data-pane="agents">
-                <p class="sub">Local agents the orchestrator runs itself over ACP with fx or opencode. An enabled agent runs up to its live-session count of sessions at once (1 by default, at most 10): each claims the next free issue of its repo and works in its own worktree under the working folder, removed when the session ends. Lowering the count starts nothing new — running sessions keep working until they end. Pause the repo to stop it claiming; turn it off here to stop future sessions. An opencode profile uses a provider/model id such as <code>opencode/deepseek-v4.1-flash-free</code> (blank uses that model); provider and permission mode apply to fx only, and Herdr tabs run fx only. Set a host — an SSH destination from the agent machine's ~/.ssh/config — to run the agent on another machine; the repo must be cloned there at the repo folder, with fx or opencode installed and signed in.</p>
+                <details class="help">
+                    <summary>Local agents the orchestrator runs itself, with fx or opencode. <span>How they work</span></summary>
+                    <p class="sub">An enabled agent runs up to its live-session count of sessions at once (1 by default, at most 10): each claims the next free issue of its repo and works in its own worktree under the working folder, removed when the session ends. Lowering the count starts nothing new — running sessions keep working until they end. Pause the repo to stop it claiming; turn it off here to stop future sessions. An opencode profile uses a provider/model id such as <code>opencode/deepseek-v4.1-flash-free</code> (blank uses that model); provider and permission mode apply to fx only, and Herdr tabs run fx only. Set a host — an SSH destination from the agent machine's ~/.ssh/config — to run the agent on another machine; the repo must be cloned there at the repo folder, with fx or opencode installed and signed in.</p>
+                </details>
                 @if (!string.IsNullOrEmpty(Model.ProfilesError)) { <p class="banner bad">@Model.ProfilesError</p> }
-                <form method="post" asp-page-handler="Agent" class="agentform">
-                    <h3>New local agent</h3>
-                    @{ await AgentFields(null); }
-                    <button type="submit">Add local agent</button>
-                </form>
+                <details class="agentnew" open="@(Model.Profiles.Count == 0)">
+                    <summary>+ New local agent</summary>
+                    <form method="post" asp-page-handler="Agent" class="agentform">
+                        @{ await AgentFields(null); }
+                        <div class="formactions"><button type="submit" class="primary">Add local agent</button></div>
+                    </form>
+                </details>
                 @foreach (var p in Model.Profiles)
                 {
                     var running = board.All.Where(n => n.Session.ProfileId == p.Id).ToList();
                     var agent = string.Equals(p.Agent?.Trim(), "opencode", StringComparison.OrdinalIgnoreCase) ? "opencode" : "fx";
                     var model = p.Model ?? (agent == "opencode" ? AgentProfileDoc.OpenCodeDefaultModel : "fx default model");
                     <article class="card agentcard">
-                        <h3>@p.Name <span class="chip">@(p.Enabled ? "on" : "off")</span></h3>
+                        <h3>@p.Name <span class="chip @(p.Enabled ? "on" : null)">@(p.Enabled ? "on" : "off")</span></h3>
                         <p class="sub">@agent · @Short(p.Repo) · worktrees in <code>@p.Pwd</code> · @(model)@(agent == "opencode" ? "" : $" · {p.PermissionMode}") · up to @(p.MaxLiveSessions is > 0 ? p.MaxLiveSessions : 1) live @(p.MaxLiveSessions == 1 ? "session" : "sessions")</p>
                         @if (running.Count > 0)
                         {
                             <p class="sub">@running.Count of @(p.MaxLiveSessions is > 0 ? p.MaxLiveSessions : 1) live: @foreach (var n in running) { <a href="#sessions/@Key(n.Session)">#@n.Session.Issue @n.Session.Title</a> <text>·</text> }</p>
                         }
                         else { <p class="sub">No session right now.</p> }
-                        <form method="post" asp-page-handler="Agent" class="agentform">
-                            @{ await AgentFields(p); }
-                            <button type="submit">Save</button>
-                        </form>
-                        <form method="post" asp-page-handler="Agent" onsubmit="return confirm('Delete local agent @p.Name? A session it started keeps its worktree and ends on its own.')">
+                        <details>
+                            <summary>Edit</summary>
+                            <form method="post" asp-page-handler="Agent" class="agentform">
+                                @{ await AgentFields(p); }
+                                <div class="formactions">
+                                    <button type="submit" class="primary">Save</button>
+                                    <button type="submit" class="quiet" form="del-@p.Id">Delete</button>
+                                </div>
+                            </form>
+                        </details>
+                        <form method="post" asp-page-handler="Agent" id="del-@p.Id" onsubmit="return confirm('Delete local agent @p.Name? A session it started keeps its worktree and ends on its own.')">
                             <input type="hidden" name="id" value="@p.Id" />
                             <input type="hidden" name="delete" value="1" />
-                            <button type="submit" class="quiet">Delete</button>
                         </form>
                     </article>
                 }
@@ -677,7 +708,7 @@
                     {
                         <h3>Question</h3>
                         <p class="question">@s.Question</p>
-                        <p class="sub">Answer in the local agent's session.</p>
+                        await MessageForm(s);
                     }
                     @if (s.HelpAsking)
                     {
@@ -768,17 +799,7 @@
                             @(parkWaits ? "Waiting for the agent" : "Park issue")
                         </button>
                     </div>
-                    @{
-                        var messageWaits = Model.IsPending(s.Repo, s.Issue, "message");
-                    }
-                    <form method="post" asp-page-handler="Message" class="messageform">
-                        <input type="hidden" name="repo" value="@s.Repo" />
-                        <input type="hidden" name="issue" value="@s.Issue" />
-                        <input name="text" maxlength="4000" placeholder="Message this session…" aria-label="Message to @Short(s.Repo) #@s.Issue" disabled="@messageWaits" required />
-                        <button type="submit" disabled="@messageWaits">@(messageWaits ? "Waiting for the agent" : "Send message")</button>
-                    </form>
-                    @if (s.Herdr) { <p class="sub">The message is typed into the session's Herdr tab while it can be reached, and otherwise kept for the worker to read with get_messages.</p> }
-                    else if (s.Local && !s.Managed) { <p class="sub">A local agent reads this with get_messages.</p> }
+                    @if (s.Question is null) { await MessageForm(s); }
                 </article>
             }
         </aside>
